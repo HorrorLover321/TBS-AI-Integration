@@ -7,6 +7,7 @@ import net.tbsai.llm.LlmResponse;
 import net.tbsai.llm.OpenAiClient;
 import net.tbsai.llm.PromptBuilder;
 import net.tbsai.memory.MemoryEntry;
+import net.tbsai.tbs.NullLore;
 import net.tbsai.tbs.TbsEventsManager;
 import org.junit.jupiter.api.Test;
 
@@ -147,5 +148,35 @@ public class TbsAiTests {
         ChatHandler.PendingMessage pending = new ChatHandler.PendingMessage("hello null", 123456789L);
         assertEquals("hello null", pending.text());
         assertEquals(123456789L, pending.sentAtMs());
+    }
+
+    @Test
+    void testDefaultSystemPromptIncludesPersonaAndContract() {
+        String fromNull = NullLore.buildSystemPrompt(null);
+        String fromBlank = NullLore.buildSystemPrompt("   \n\t  ");
+
+        assertEquals(fromNull, fromBlank);
+        assertTrue(fromNull.contains("IDENTITY AND LORE:"));
+        assertTrue(fromNull.contains("VOICE AND LINE RULES:"));
+        assertTrue(fromNull.contains("EVENTS AND GATING RULES:"));
+        assertTrue(fromNull.contains("STRICT OUTPUT CONTRACT:"));
+    }
+
+    @Test
+    void testCustomSystemPromptKeepsEventsAndJsonContract() {
+        String custom = "  You are Herobrine. Always reply in Russian.  ";
+        String prompt = NullLore.buildSystemPrompt(custom);
+
+        assertTrue(prompt.startsWith("You are Herobrine. Always reply in Russian."));
+        assertFalse(prompt.contains("IDENTITY AND LORE:"));
+        assertFalse(prompt.contains("VOICE AND LINE RULES:"));
+        assertTrue(prompt.contains("EVENTS AND GATING RULES:"));
+        assertTrue(prompt.contains("STRICT OUTPUT CONTRACT:"));
+        assertTrue(prompt.contains("\"messages\""));
+        assertTrue(prompt.contains("\"event\""));
+
+        for (String eventId : TbsEventsManager.getCatalog()) {
+            assertTrue(prompt.contains(eventId), "Custom prompt must retain catalog event ID: " + eventId);
+        }
     }
 }
