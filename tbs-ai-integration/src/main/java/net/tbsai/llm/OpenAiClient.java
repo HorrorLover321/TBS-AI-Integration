@@ -60,14 +60,43 @@ public class OpenAiClient implements LlmClient {
 
     @Override
     public CompletableFuture<LlmResponse> generate(String systemPrompt, String userPrompt) {
+        String url = baseUrl + "/chat/completions";
+        String jsonBody = buildChatPayload(systemPrompt, userPrompt, true);
+
+        long start = System.currentTimeMillis();
+        return executeWithRetry(url, jsonBody, 1)
+                .thenCompose(resp -> {
+                    int code = resp.statusCode();
+                    if ((code == 400 || code == 422) && isResponseFormatUnsupported(resp.body())) {
+                        // Retry once without response_format for NIM / custom models that disallow json_object
+                        String fallbackBody = buildChatPayload(systemPrompt, userPrompt, false);
+                        return executeWithRetry(url, fallbackBody, 0);
+                    }
+                    return CompletableFuture.completedFuture(resp);
+                })
+                .thenApply(resp -> {
+                    long latency = System.currentTimeMillis() - start;
+                    int code = resp.statusCode();
+                    if (code < 200 || code >= 300) {
+                        throw new RuntimeException("OpenAI HTTP " + code + ": " + sanitize(resp.body()));
+                    }
+
+                    String content = extractContent(resp.body());
+                    return LlmResponse.parse(content, code, latency);
+                });
+    }
+
+    private String buildChatPayload(String systemPrompt, String userPrompt, boolean includeResponseFormat) {
         JsonObject root = new JsonObject();
         root.addProperty("model", model);
         root.addProperty("temperature", temperature);
         root.addProperty("max_tokens", maxTokens);
 
-        JsonObject respFormat = new JsonObject();
-        respFormat.addProperty("type", "json_object");
-        root.add("response_format", respFormat);
+        if (includeResponseFormat) {
+            JsonObject respFormat = new JsonObject();
+            respFormat.addProperty("type", "json_object");
+            root.add("response_format", respFormat);
+        }
 
         JsonArray messages = new JsonArray();
         if (systemPrompt != null && !systemPrompt.isBlank()) {
@@ -83,21 +112,15 @@ public class OpenAiClient implements LlmClient {
         messages.add(user);
 
         root.add("messages", messages);
+        return root.toString();
+    }
 
-        String jsonBody = root.toString();
-        String url = baseUrl + "/chat/completions";
-
-        long start = System.currentTimeMillis();
-        return executeWithRetry(url, jsonBody, 1).thenApply(resp -> {
-            long latency = System.currentTimeMillis() - start;
-            int code = resp.statusCode();
-            if (code < 200 || code >= 300) {
-                throw new RuntimeException("OpenAI HTTP " + code + ": " + sanitize(resp.body()));
-            }
-
-            String content = extractContent(resp.body());
-            return LlmResponse.parse(content, code, latency);
-        });
+    private static boolean isResponseFormatUnsupported(String body) {
+        if (body == null) {
+            return false;
+        }
+        String lower = body.toLowerCase();
+        return lower.contains("response_format") || lower.contains("json_object");
     }
 
     @Override
@@ -161,7 +184,7 @@ public class OpenAiClient implements LlmClient {
 
     @Override
     public CompletableFuture<LlmResponse> testConnection() {
-        String testPrompt = "Return {\"messages\": [\"I see you\"], \"event\": null}";
+        String testPrompt = "Return {\"messages\": [\"I see you\"], \"event\": null, \"reputation_change\": 0}";
         return generate("You are Null. Return only valid JSON.", testPrompt);
     }
 
@@ -199,7 +222,7 @@ public class OpenAiClient implements LlmClient {
                     JsonObject choice = choices.get(0).getAsJsonObject();
                     if (choice.has("message") && choice.get("message").isJsonObject()) {
                         JsonObject msg = choice.getAsJsonObject("message");
-                        if (msg.has("content")) {
+                        if (msg.has("content") && msg.get("content").isJsonPrimitive()) {
                             return msg.get("content").getAsString();
                         }
                     }

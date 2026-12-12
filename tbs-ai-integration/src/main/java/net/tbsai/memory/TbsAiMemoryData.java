@@ -21,6 +21,8 @@ public class TbsAiMemoryData extends SavedData {
     private final List<String> recentEvents = new ArrayList<>();
     private String summary = "";
     private int entriesSinceLastSummary = 0;
+    private long lastRepChangeGameTime = -1L;
+    private int messagesSinceRepChange = 0;
 
     public TbsAiMemoryData() {
     }
@@ -47,6 +49,9 @@ public class TbsAiMemoryData extends SavedData {
     public synchronized void addEntry(String role, String text, long gameTime) {
         entries.add(new MemoryEntry(role, text, gameTime));
         entriesSinceLastSummary++;
+        if ("player".equals(role)) {
+            messagesSinceRepChange++;
+        }
         pruneOldEntries();
         setDirty();
     }
@@ -104,11 +109,27 @@ public class TbsAiMemoryData extends SavedData {
         return recentEvents.get(recentEvents.size() - 1);
     }
 
+    public synchronized long getLastRepChangeGameTime() {
+        return lastRepChangeGameTime;
+    }
+
+    public synchronized int getMessagesSinceRepChange() {
+        return messagesSinceRepChange;
+    }
+
+    public synchronized void markReputationChanged(long gameTime) {
+        this.lastRepChangeGameTime = gameTime;
+        this.messagesSinceRepChange = 0;
+        setDirty();
+    }
+
     public synchronized void clear() {
         entries.clear();
         recentEvents.clear();
         summary = "";
         entriesSinceLastSummary = 0;
+        lastRepChangeGameTime = -1L;
+        messagesSinceRepChange = 0;
         setDirty();
     }
 
@@ -128,6 +149,8 @@ public class TbsAiMemoryData extends SavedData {
             tag.put("entries", list);
             tag.putString("summary", summary);
             tag.putInt("sinceSummary", entriesSinceLastSummary);
+            tag.putLong("lastRepChangeTime", lastRepChangeGameTime);
+            tag.putInt("msgsSinceRepChange", messagesSinceRepChange);
 
             ListTag eventsTag = new ListTag();
             for (String ev : recentEvents) {
@@ -147,6 +170,10 @@ public class TbsAiMemoryData extends SavedData {
         }
         data.summary = tag.getString("summary");
         data.entriesSinceLastSummary = tag.getInt("sinceSummary");
+        data.lastRepChangeGameTime = tag.contains("lastRepChangeTime", Tag.TAG_LONG)
+                ? tag.getLong("lastRepChangeTime")
+                : -1L;
+        data.messagesSinceRepChange = tag.getInt("msgsSinceRepChange");
 
         ListTag eventsTag = tag.getList("recentEvents", Tag.TAG_STRING);
         for (int i = 0; i < eventsTag.size(); i++) {

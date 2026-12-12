@@ -3,6 +3,8 @@ package net.tbsai.event;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.sounds.SoundSource;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.ServerChatEvent;
@@ -11,12 +13,13 @@ import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.tbsai.TbsAiMod;
 import net.tbsai.config.TbsAiConfig;
 import net.tbsai.llm.LlmManager;
-import net.tbsai.tbs.NullLore;
 import net.tbsai.llm.PromptBuilder;
 import net.tbsai.memory.MemoryEntry;
 import net.tbsai.memory.TbsAiMemoryData;
 import net.tbsai.tbs.TbsEventsManager;
+import net.tbsai.tbs.TbsReputationManager;
 import net.thebrokenscript.brokencore.api.dsl.ChatUtil;
+import net.thebrokenscript.brokencore.api.dsl.PlayerUtil;
 import net.thebrokenscript.brokencore.api.registry.BCRegistries;
 import net.thebrokenscript.brokencore.api.responses.ChatResponse;
 import net.thebrokenscript.brokencore.impl.config.BCConfigs;
@@ -30,6 +33,9 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class ChatHandler {
     public record PendingMessage(String text, long sentAtMs) {}
+
+    public static final int MIN_REPLY_DELAY_MS = 4000;
+    public static final int MAX_REPLY_DELAY_MS = 8000;
 
     private static final Set<UUID> IN_FLIGHT_PLAYERS = ConcurrentHashMap.newKeySet();
     private static final Map<UUID, PendingMessage> PENDING_MESSAGES = new ConcurrentHashMap<>();
@@ -107,7 +113,7 @@ public final class ChatHandler {
         MinecraftServer server = player.server;
         UUID uuid = player.getUUID();
         TbsAiMemoryData memoryData = TbsAiMemoryData.get(server, uuid);
-        int delayMs = 2000 + RANDOM.nextInt(3001);
+        int delayMs = sampleReplyDelayMs(RANDOM);
 
         String userPrompt = PromptBuilder.buildUserPrompt(player.serverLevel(), player, message, memoryData);
         String systemPrompt = net.tbsai.tbs.NullLore.getSystemPrompt();
@@ -159,6 +165,11 @@ public final class ChatHandler {
             return;
         }
 
+        // Apply optional bounded TBS reputation change if cooldown gate allows
+        if (response.reputationChange() != 0) {
+            TbsReputationManager.tryApplyReputationChange(player.serverLevel(), player, memoryData, response.reputationChange());
+        }
+
         // Send lines on server thread with 1.2s (24 ticks) pause
         int lineIndex = 0;
         for (String line : messages) {
@@ -176,9 +187,20 @@ public final class ChatHandler {
             lineIndex++;
         }
 
+        int lastLineDelay = (lineIndex - 1) * 24;
+
+        // Play a random cave sound after Null's reply with configurable chance
+        int caveChance = TbsAiConfig.CAVE_SOUND_CHANCE.get();
+        if (caveChance > 0) {
+            TickHandler.schedule(player.getUUID(), baseTicks + lastLineDelay, () -> {
+                if (isPlayerActive(player) && RANDOM.nextInt(100) < caveChance) {
+                    playRandomCaveSound(player);
+                }
+            });
+        }
+
         // Schedule event 20 ticks after the last line
         if (eventId != null && TbsEventsManager.isValidEventId(eventId)) {
-            int lastLineDelay = (lineIndex - 1) * 24;
             int eventDelay = baseTicks + lastLineDelay + 20;
 
             TickHandler.schedule(player.getUUID(), eventDelay, () -> {
@@ -225,8 +247,28 @@ public final class ChatHandler {
         });
     }
 
+    private static void playRandomCaveSound(ServerPlayer player) {
+        try {
+            PlayerUtil.sendSound(
+                    player,
+                    SoundEvents.AMBIENT_CAVE,
+                    10.0f,
+                    0.0f,
+                    SoundSource.MASTER,
+                    player.position(),
+                    player.level().random.nextLong()
+            );
+        } catch (Throwable t) {
+            TbsAiMod.LOGGER.warn("Failed playing cave sound for {}: {}", player.getName().getString(), t.getMessage());
+        }
+    }
+
     private static boolean isPlayerActive(ServerPlayer player) {
         return player != null && player.isAlive() && player.connection != null && !player.hasDisconnected();
+    }
+
+    public static int sampleReplyDelayMs(Random random) {
+        return MIN_REPLY_DELAY_MS + random.nextInt(MAX_REPLY_DELAY_MS - MIN_REPLY_DELAY_MS + 1);
     }
 
     public static int computeRemainingTicks(long sentAtMs, long delayMs, long nowMs) {

@@ -9,9 +9,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.biome.Biome;
 import net.tbsai.memory.MemoryEntry;
 import net.tbsai.memory.TbsAiMemoryData;
-import net.tbsai.tbs.NullLore;
-import net.thebrokenscript.api.ext.PlayerExt;
-import net.thebrokenscript.util.ReputationEnum;
+import net.tbsai.tbs.TbsReputationManager;
 
 import java.util.List;
 
@@ -27,15 +25,10 @@ public final class PromptBuilder {
         JsonObject worldState = new JsonObject();
         worldState.addProperty("player", player.getName().getString());
 
-        String rep = "NORMAL";
-        try {
-            ReputationEnum reputationEnum = PlayerExt.INSTANCE.getReputation(player);
-            if (reputationEnum != null) {
-                rep = reputationEnum.name();
-            }
-        } catch (Throwable ignored) {
-        }
-        worldState.addProperty("reputation", rep);
+        worldState.addProperty("reputation", TbsReputationManager.getReputationTier(player));
+        worldState.addProperty("reputation_score", TbsReputationManager.getReputationScore(player));
+        worldState.addProperty("can_change_reputation",
+                TbsReputationManager.canChangeReputation(memoryData, level.getGameTime()));
 
         long gameTime = level.getDayTime();
         long day = gameTime / 24000L;

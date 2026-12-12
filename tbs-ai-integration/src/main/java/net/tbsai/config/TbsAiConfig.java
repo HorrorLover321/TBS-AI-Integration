@@ -16,6 +16,7 @@ public final class TbsAiConfig {
     public static final ModConfigSpec.IntValue EVENT_CHANCE;
     public static final ModConfigSpec.IntValue EVENT_COOLDOWN_MINUTES;
     public static final ModConfigSpec.IntValue MAX_EVENTS_PER_HOUR;
+    public static final ModConfigSpec.IntValue CAVE_SOUND_CHANCE;
 
     public static final ModConfigSpec.BooleanValue RESPECT_NATIVE_RESPONSES;
     public static final ModConfigSpec.BooleanValue MEMORY_ENABLED;
@@ -29,7 +30,7 @@ public final class TbsAiConfig {
         builder.comment("TBS: AI Integration Configuration").push("general");
 
         PROVIDER = builder
-                .comment("LLM Provider to use (GEMINI or OPENAI_COMPATIBLE)")
+                .comment("LLM Provider to use (GEMINI, CHATGPT, GROQ, DEEPSEEK, NVIDIA_NIM, or OPENAI_COMPATIBLE)")
                 .defineEnum("provider", ProviderType.GEMINI);
 
         API_KEY = builder
@@ -67,6 +68,10 @@ public final class TbsAiConfig {
         MAX_EVENTS_PER_HOUR = builder
                 .comment("Maximum number of random events allowed per player in a rolling hour")
                 .defineInRange("maxEventsPerHour", 20, 1, 1000);
+
+        CAVE_SOUND_CHANCE = builder
+                .comment("Percentage chance (0-100) to play a random cave sound after Null's reply")
+                .defineInRange("caveSoundChance", 30, 0, 100);
 
         RESPECT_NATIVE_RESPONSES = builder
                 .comment("If true, native TBS chat responses take priority when matched")

@@ -13,13 +13,24 @@ import java.util.List;
 public record LlmResponse(
         List<String> messages,
         String event,
+        int reputationChange,
         int httpStatusCode,
         long latencyMs,
         String rawResponse
 ) {
 
+    public LlmResponse(
+            List<String> messages,
+            String event,
+            int httpStatusCode,
+            long latencyMs,
+            String rawResponse
+    ) {
+        this(messages, event, 0, httpStatusCode, latencyMs, rawResponse);
+    }
+
     public static LlmResponse empty(int httpStatusCode, long latencyMs) {
-        return new LlmResponse(Collections.emptyList(), null, httpStatusCode, latencyMs, "");
+        return new LlmResponse(Collections.emptyList(), null, 0, httpStatusCode, latencyMs, "");
     }
 
     public static LlmResponse parse(String rawText, int statusCode, long latencyMs) {
@@ -43,6 +54,7 @@ public record LlmResponse(
 
         List<String> messages = new ArrayList<>();
         String eventId = null;
+        int reputationChange = 0;
 
         try {
             JsonElement element = JsonParser.parseString(cleanedText);
@@ -66,7 +78,7 @@ public record LlmResponse(
                     }
                 }
 
-                if (obj.has("event") && !obj.get("event").isJsonNull()) {
+                if (obj.has("event") && !obj.get("event").isJsonNull() && obj.get("event").isJsonPrimitive()) {
                     String candidate = obj.get("event").getAsString();
                     if (candidate != null) {
                         candidate = candidate.trim().toLowerCase();
@@ -75,11 +87,18 @@ public record LlmResponse(
                         }
                     }
                 }
+
+                if (obj.has("reputation_change") && !obj.get("reputation_change").isJsonNull()
+                        && obj.get("reputation_change").isJsonPrimitive()
+                        && obj.get("reputation_change").getAsJsonPrimitive().isNumber()) {
+                    reputationChange = (int) Math.round(obj.get("reputation_change").getAsDouble());
+                }
             }
         } catch (Throwable t) {
             // Fallback: split raw text into lines
             messages.clear();
             eventId = null;
+            reputationChange = 0;
         }
 
         // If JSON parsing yielded no messages, fallback to plain text lines
@@ -95,6 +114,7 @@ public record LlmResponse(
                 }
             }
             eventId = null;
+            reputationChange = 0;
         }
 
         // Enforce maximum 2 lines returned by LLM format
@@ -102,7 +122,7 @@ public record LlmResponse(
             messages = new ArrayList<>(messages.subList(0, 2));
         }
 
-        return new LlmResponse(Collections.unmodifiableList(messages), eventId, statusCode, latencyMs, rawText);
+        return new LlmResponse(Collections.unmodifiableList(messages), eventId, reputationChange, statusCode, latencyMs, rawText);
     }
 
     private static String cleanLine(String line) {
