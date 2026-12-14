@@ -28,16 +28,23 @@ public final class LlmManager {
         }
     }
 
-    public static LlmClient createClient(ProviderType provider, String apiKey, String baseUrl, String model, double temperature, int maxTokens) {
+    public static LlmClient createClient(
+            ProviderType provider,
+            String apiKey,
+            String baseUrl,
+            String model,
+            double temperature,
+            int maxTokens
+    ) {
         ProviderType effectiveProvider = provider != null ? provider : ProviderType.GEMINI;
         String effectiveModel = (model != null && !model.isBlank()) ? model.trim() : effectiveProvider.getDefaultModel();
-        if (effectiveProvider == ProviderType.GEMINI) {
-            return new GeminiClient(apiKey, effectiveModel, temperature, maxTokens);
-        }
         String effectiveBaseUrl = effectiveProvider.isCustomBaseUrl()
                 ? baseUrl
                 : effectiveProvider.getDefaultBaseUrl();
-        return new OpenAiClient(apiKey, effectiveBaseUrl, effectiveModel, temperature, maxTokens);
+        ProviderDialect dialect = (effectiveProvider == ProviderType.GEMINI)
+                ? GeminiDialect.INSTANCE
+                : OpenAiDialect.INSTANCE;
+        return new HttpLlmClient(dialect, apiKey, effectiveBaseUrl, effectiveModel, temperature, maxTokens);
     }
 
     private static LlmClient createFromConfig() {

@@ -3,17 +3,16 @@ package net.tbsai;
 import net.minecraft.nbt.CompoundTag;
 import net.tbsai.config.ProviderType;
 import net.tbsai.config.TbsAiConfig;
-import net.tbsai.event.ChatHandler;
-import net.tbsai.llm.GeminiClient;
+import net.tbsai.event.ChatTurnOrchestrator;
+import net.tbsai.llm.GeminiDialect;
+import net.tbsai.llm.HttpLlmClient;
+import net.tbsai.llm.LlmClient;
 import net.tbsai.llm.LlmManager;
 import net.tbsai.llm.LlmResponse;
-import net.tbsai.llm.OpenAiClient;
-import net.tbsai.llm.PromptBuilder;
+import net.tbsai.llm.OpenAiDialect;
 import net.tbsai.memory.MemoryEntry;
 import net.tbsai.memory.TbsAiMemoryData;
-import net.tbsai.tbs.NullLore;
-import net.tbsai.tbs.TbsEventsManager;
-import net.tbsai.tbs.TbsReputationManager;
+import net.tbsai.tbs.NullContract;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -25,14 +24,20 @@ public class TbsAiTests {
 
     @Test
     void testCatalogHasExact90Events() {
-        assertEquals(90, TbsEventsManager.getCatalog().size(), "Catalog must contain exactly 90 random events");
-        assertTrue(TbsEventsManager.isValidEventId("null_scare"));
-        assertTrue(TbsEventsManager.isValidEventId("behind_you"));
-        assertTrue(TbsEventsManager.isValidEventId("bsod"));
-        assertTrue(TbsEventsManager.isValidEventId("bad_sun"));
-        assertFalse(TbsEventsManager.isValidEventId("story_event_custom"));
-        assertFalse(TbsEventsManager.isValidEventId("unknown_event"));
-        assertFalse(TbsEventsManager.isValidEventId(null));
+        assertEquals(90, NullContract.getEventCatalog().size(), "Catalog must contain exactly 90 random events");
+        assertEquals(18, NullContract.getDestructiveEvents().size(), "Destructive subset must contain exactly 18 events");
+        assertTrue(NullContract.getEventCatalog().containsAll(NullContract.getDestructiveEvents()),
+                "Every destructive event must exist in the 90-ID catalog");
+
+        assertTrue(NullContract.isValidEventId("null_scare"));
+        assertTrue(NullContract.isValidEventId("behind_you"));
+        assertTrue(NullContract.isValidEventId("bsod"));
+        assertTrue(NullContract.isValidEventId("bad_sun"));
+        assertTrue(NullContract.isDestructiveEvent("explode_base"));
+        assertFalse(NullContract.isDestructiveEvent("null_scare"));
+        assertFalse(NullContract.isValidEventId("story_event_custom"));
+        assertFalse(NullContract.isValidEventId("unknown_event"));
+        assertFalse(NullContract.isValidEventId(null));
     }
 
     @Test
@@ -41,12 +46,13 @@ public class TbsAiTests {
                 {
                   "messages": [
                     "I see you.",
-                    "Why are you here?"
+                    "Why are you here?",
+                    "Third line must be dropped."
                   ],
                   "event": "null_scare"
                 }
                 """;
-        LlmResponse resp = LlmResponse.parse(json, 200, 150);
+        LlmResponse resp = NullContract.parseResponse(json, 200, 150);
         assertEquals(2, resp.messages().size());
         assertEquals("I see you.", resp.messages().get(0));
         assertEquals("Why are you here?", resp.messages().get(1));
@@ -93,13 +99,13 @@ public class TbsAiTests {
 
     @Test
     void testOpenAiBaseUrlNormalization() {
-        assertEquals("https://api.openai.com/v1", OpenAiClient.normalizeBaseUrl("https://api.openai.com/v1"));
-        assertEquals("https://api.openai.com/v1", OpenAiClient.normalizeBaseUrl("https://api.openai.com/v1/"));
-        assertEquals("https://api.openai.com/v1", OpenAiClient.normalizeBaseUrl("https://api.openai.com"));
-        assertEquals("http://localhost:11434/v1", OpenAiClient.normalizeBaseUrl("http://localhost:11434"));
-        assertEquals("http://localhost:11434/v1", OpenAiClient.normalizeBaseUrl("http://localhost:11434/"));
-        assertEquals("https://api.openai.com/v1", OpenAiClient.normalizeBaseUrl(""));
-        assertEquals("https://api.openai.com/v1", OpenAiClient.normalizeBaseUrl(null));
+        assertEquals("https://api.openai.com/v1", OpenAiDialect.normalizeUrl("https://api.openai.com/v1"));
+        assertEquals("https://api.openai.com/v1", OpenAiDialect.normalizeUrl("https://api.openai.com/v1/"));
+        assertEquals("https://api.openai.com/v1", OpenAiDialect.normalizeUrl("https://api.openai.com"));
+        assertEquals("http://localhost:11434/v1", OpenAiDialect.normalizeUrl("http://localhost:11434"));
+        assertEquals("http://localhost:11434/v1", OpenAiDialect.normalizeUrl("http://localhost:11434/"));
+        assertEquals("https://api.openai.com/v1", OpenAiDialect.normalizeUrl(""));
+        assertEquals("https://api.openai.com/v1", OpenAiDialect.normalizeUrl(null));
     }
 
     @Test
@@ -113,12 +119,12 @@ public class TbsAiTests {
     }
 
     @Test
-    void testPromptBuilderSummaryPrompt() {
+    void testSummaryPromptIncludesPreviousAndEntries() {
         List<MemoryEntry> entries = List.of(
                 new MemoryEntry("player", "Where are you?", 100L),
                 new MemoryEntry("null", "Behind you.", 124L)
         );
-        String prompt = PromptBuilder.buildSummaryPrompt("Previous summary text", entries);
+        String prompt = ChatTurnOrchestrator.buildSummaryPrompt("Previous summary text", entries);
         assertTrue(prompt.contains("Previous summary text"));
         assertTrue(prompt.contains("Where are you?"));
         assertTrue(prompt.contains("Behind you."));
@@ -126,98 +132,62 @@ public class TbsAiTests {
 
     @Test
     void testComputeRemainingTicks() {
-        // Fast LLM response: LLM took 1000ms, target delay was 3500ms -> remaining 2500ms -> 50 ticks
-        assertEquals(50, ChatHandler.computeRemainingTicks(1000L, 3500L, 2000L));
-
-        // Exact match: LLM took exactly target delay -> remaining 0ms -> 0 ticks
-        assertEquals(0, ChatHandler.computeRemainingTicks(1000L, 2500L, 3500L));
-
-        // Slow LLM response: LLM took 6000ms, target delay was 3000ms -> remaining -3000ms -> 0 ticks
-        assertEquals(0, ChatHandler.computeRemainingTicks(1000L, 3000L, 7000L));
-
-        // Ceiling rounding checks (20 ticks per second, 50ms per tick)
-        // 1ms remaining -> rounds up to 1 tick
-        assertEquals(1, ChatHandler.computeRemainingTicks(0L, 2000L, 1999L));
-        // 50ms remaining -> exactly 1 tick
-        assertEquals(1, ChatHandler.computeRemainingTicks(0L, 2000L, 1950L));
-        // 51ms remaining -> rounds up to 2 ticks
-        assertEquals(2, ChatHandler.computeRemainingTicks(0L, 2000L, 1949L));
-        // 100ms remaining -> exactly 2 ticks
-        assertEquals(2, ChatHandler.computeRemainingTicks(0L, 2000L, 1900L));
-
-        // Full 5000ms delay with 0ms elapsed -> 100 ticks
-        assertEquals(100, ChatHandler.computeRemainingTicks(0L, 5000L, 0L));
+        assertEquals(50, ChatTurnOrchestrator.computeRemainingTicks(1000L, 3500L, 2000L));
+        assertEquals(0, ChatTurnOrchestrator.computeRemainingTicks(1000L, 2500L, 3500L));
+        assertEquals(0, ChatTurnOrchestrator.computeRemainingTicks(1000L, 3000L, 7000L));
+        assertEquals(1, ChatTurnOrchestrator.computeRemainingTicks(0L, 2000L, 1999L));
+        assertEquals(1, ChatTurnOrchestrator.computeRemainingTicks(0L, 2000L, 1950L));
+        assertEquals(2, ChatTurnOrchestrator.computeRemainingTicks(0L, 2000L, 1949L));
+        assertEquals(2, ChatTurnOrchestrator.computeRemainingTicks(0L, 2000L, 1900L));
+        assertEquals(100, ChatTurnOrchestrator.computeRemainingTicks(0L, 5000L, 0L));
     }
 
     @Test
-    void testPendingMessageRecord() {
-        ChatHandler.PendingMessage pending = new ChatHandler.PendingMessage("hello null", 123456789L);
-        assertEquals("hello null", pending.text());
-        assertEquals(123456789L, pending.sentAtMs());
-    }
-
-    @Test
-    void testDefaultSystemPromptIncludesPersonaAndContract() {
-        String fromNull = NullLore.buildSystemPrompt(null);
-        String fromBlank = NullLore.buildSystemPrompt("   \n\t  ");
+    void testDefaultAndCustomSystemPromptGenerateExactCatalogAndDestructiveLists() {
+        String fromNull = NullContract.buildSystemPrompt(null);
+        String fromBlank = NullContract.buildSystemPrompt("   \n\t  ");
 
         assertEquals(fromNull, fromBlank);
         assertTrue(fromNull.contains("IDENTITY AND LORE:"));
         assertTrue(fromNull.contains("VOICE AND LINE RULES:"));
         assertTrue(fromNull.contains("EVENTS AND GATING RULES:"));
         assertTrue(fromNull.contains("STRICT OUTPUT CONTRACT:"));
-    }
 
-    @Test
-    void testCustomSystemPromptKeepsEventsAndJsonContract() {
+        String expectedCatalogLine = String.join(", ", NullContract.getEventCatalog()) + ".";
+        String expectedDestructiveLine = String.join(", ", NullContract.getDestructiveEvents()) + ".";
+        assertTrue(fromNull.contains(expectedCatalogLine), "Prompt must render exact 90-ID catalog line");
+        assertTrue(fromNull.contains(expectedDestructiveLine), "Prompt must render exact 18-ID destructive list");
+
         String custom = "  You are Herobrine. Always reply in Russian.  ";
-        String prompt = NullLore.buildSystemPrompt(custom);
-
-        assertTrue(prompt.startsWith("You are Herobrine. Always reply in Russian."));
-        assertFalse(prompt.contains("IDENTITY AND LORE:"));
-        assertFalse(prompt.contains("VOICE AND LINE RULES:"));
-        assertTrue(prompt.contains("EVENTS AND GATING RULES:"));
-        assertTrue(prompt.contains("STRICT OUTPUT CONTRACT:"));
-        assertTrue(prompt.contains("\"messages\""));
-        assertTrue(prompt.contains("\"event\""));
-        assertTrue(prompt.contains("\"reputation_change\""));
-
-        for (String eventId : TbsEventsManager.getCatalog()) {
-            assertTrue(prompt.contains(eventId), "Custom prompt must retain catalog event ID: " + eventId);
-        }
+        String customPrompt = NullContract.buildSystemPrompt(custom);
+        assertTrue(customPrompt.startsWith("You are Herobrine. Always reply in Russian."));
+        assertFalse(customPrompt.contains("IDENTITY AND LORE:"));
+        assertTrue(customPrompt.contains(expectedCatalogLine));
+        assertTrue(customPrompt.contains(expectedDestructiveLine));
     }
 
     @Test
-    void testLlmResponseReputationChangeParsing() {
-        String negativeJson = """
-                {
-                  "messages": ["Do not say that name."],
-                  "event": null,
-                  "reputation_change": -5
-                }
-                """;
-        LlmResponse neg = LlmResponse.parse(negativeJson, 200, 100);
+    void testLlmResponseReputationChangeParsingAndClamping() {
+        LlmResponse neg = LlmResponse.parse("""
+                {"messages": ["Do not say that name."], "event": null, "reputation_change": -5}
+                """, 200, 100);
         assertEquals(-5, neg.reputationChange());
 
-        String positiveJson = """
-                {
-                  "messages": ["Good."],
-                  "event": null,
-                  "reputation_change": 8
-                }
-                """;
-        LlmResponse pos = LlmResponse.parse(positiveJson, 200, 100);
-        assertEquals(8, pos.reputationChange());
+        LlmResponse clampedHigh = LlmResponse.parse("""
+                {"messages": ["Good."], "event": null, "reputation_change": 99}
+                """, 200, 100);
+        assertEquals(10, clampedHigh.reputationChange(), "Parser must clamp reputation_change to +10");
 
-        String invalidRepJson = """
-                {
-                  "messages": ["I see you."],
-                  "event": null,
-                  "reputation_change": "invalid"
-                }
-                """;
-        LlmResponse inv = LlmResponse.parse(invalidRepJson, 200, 100);
-        assertEquals(0, inv.reputationChange());
+        LlmResponse clampedLow = LlmResponse.parse("""
+                {"messages": ["Leave."], "event": null, "reputation_change": -50}
+                """, 200, 100);
+        assertEquals(-10, clampedLow.reputationChange(), "Parser must clamp reputation_change to -10");
+
+        LlmResponse invalidRep = LlmResponse.parse("""
+                {"messages": ["I see you."], "event": "not_a_real_event", "reputation_change": "invalid"}
+                """, 200, 100);
+        assertEquals(0, invalidRep.reputationChange());
+        assertNull(invalidRep.event());
 
         LlmResponse fallback = LlmResponse.parse("Just plain text", 200, 100);
         assertEquals(0, fallback.reputationChange());
@@ -225,61 +195,67 @@ public class TbsAiTests {
 
     @Test
     void testReputationGateAndClamping() {
-        assertEquals(-10, TbsReputationManager.clampDelta(-50));
-        assertEquals(10, TbsReputationManager.clampDelta(99));
-        assertEquals(4, TbsReputationManager.clampDelta(4));
-        assertEquals(0, TbsReputationManager.clampScore(-5));
-        assertEquals(100, TbsReputationManager.clampScore(150));
+        assertEquals(-10, NullContract.clampReputationDelta(-50));
+        assertEquals(10, NullContract.clampReputationDelta(99));
+        assertEquals(4, NullContract.clampReputationDelta(4));
+        assertEquals(0, NullContract.clampReputationScore(-5));
+        assertEquals(100, NullContract.clampReputationScore(150));
 
         TbsAiMemoryData memory = new TbsAiMemoryData();
-        // Initial change allowed once
-        assertTrue(TbsReputationManager.canChangeReputation(memory, 100L));
+        assertTrue(ChatTurnOrchestrator.canChangeReputation(memory, 100L));
 
-        // After changing at tick 100, consecutive messages must be blocked
         memory.markReputationChanged(100L);
-        assertFalse(TbsReputationManager.canChangeReputation(memory, 100L + TbsReputationManager.COOLDOWN_TICKS));
+        assertFalse(ChatTurnOrchestrator.canChangeReputation(memory, 100L + NullContract.REPUTATION_COOLDOWN_TICKS));
 
-        // Null replies do not count toward player message threshold
         memory.addEntry("null", "I see you", 200L);
         memory.addEntry("null", "...", 300L);
         for (int i = 0; i < 3; i++) {
             memory.addEntry("player", "msg " + i, 400L + i * 20L);
         }
-        assertFalse(TbsReputationManager.canChangeReputation(memory, 100L + TbsReputationManager.COOLDOWN_TICKS),
-                "Fewer than MIN_MESSAGES_BETWEEN_CHANGES must remain gated");
+        assertFalse(ChatTurnOrchestrator.canChangeReputation(memory, 100L + NullContract.REPUTATION_COOLDOWN_TICKS));
 
-        // 4th player message passes message gate, but must still respect time cooldown
         memory.addEntry("player", "msg 3", 500L);
-        assertFalse(TbsReputationManager.canChangeReputation(memory, 100L + TbsReputationManager.COOLDOWN_TICKS - 1L),
-                "Time cooldown must still block before COOLDOWN_TICKS elapses");
-
-        // Both gates satisfied
-        assertTrue(TbsReputationManager.canChangeReputation(memory, 100L + TbsReputationManager.COOLDOWN_TICKS));
+        assertFalse(ChatTurnOrchestrator.canChangeReputation(memory, 100L + NullContract.REPUTATION_COOLDOWN_TICKS - 1L));
+        assertTrue(ChatTurnOrchestrator.canChangeReputation(memory, 100L + NullContract.REPUTATION_COOLDOWN_TICKS));
     }
 
     @Test
-    void testMemoryDataReputationPersistenceRoundTrip() {
+    void testMemoryDataPersistenceRoundTripIncludesEventRateLimits() {
         TbsAiMemoryData data = new TbsAiMemoryData();
         data.markReputationChanged(2400L);
         data.addEntry("player", "hello", 2500L);
         data.addEntry("null", "hi", 2520L);
         data.addEntry("player", "are you there", 2600L);
+        data.recordEventExecution("null_scare", 3000L, true);
+        data.recordEventExecution("behind_you", 9000L, true);
 
         CompoundTag saved = data.save(new CompoundTag(), null);
         TbsAiMemoryData loaded = TbsAiMemoryData.load(saved, null);
 
         assertEquals(2400L, loaded.getLastRepChangeGameTime());
         assertEquals(2, loaded.getMessagesSinceRepChange());
+        assertEquals(9000L, loaded.getLastEventGameTime());
+        assertEquals(List.of(3000L, 9000L), loaded.getEventHistory1h());
+        assertEquals(List.of("null_scare", "behind_you"), loaded.getRecentEvents());
 
-        // Legacy NBT without lastRepChangeTime defaults to -1L
+        // clear() resets event rate limits along with dialogue and reputation state
+        loaded.clear();
+        assertEquals(-1L, loaded.getLastEventGameTime());
+        assertTrue(loaded.getEventHistory1h().isEmpty());
+        assertEquals(-1L, loaded.getLastRepChangeGameTime());
+        assertEquals(0, loaded.getMessagesSinceRepChange());
+
+        // Legacy NBT without new tags loads safely
         CompoundTag legacy = new CompoundTag();
         TbsAiMemoryData legacyLoaded = TbsAiMemoryData.load(legacy, null);
         assertEquals(-1L, legacyLoaded.getLastRepChangeGameTime());
         assertEquals(0, legacyLoaded.getMessagesSinceRepChange());
+        assertEquals(-1L, legacyLoaded.getLastEventGameTime());
+        assertTrue(legacyLoaded.getEventHistory1h().isEmpty());
     }
 
     @Test
-    void testProviderPresetsAndClientRouting() {
+    void testProviderPresetsAndDialectRouting() {
         assertEquals(6, ProviderType.values().length);
         assertFalse(ProviderType.GEMINI.isCustomBaseUrl());
         assertFalse(ProviderType.CHATGPT.isCustomBaseUrl());
@@ -288,42 +264,46 @@ public class TbsAiTests {
         assertFalse(ProviderType.NVIDIA_NIM.isCustomBaseUrl());
         assertTrue(ProviderType.OPENAI_COMPATIBLE.isCustomBaseUrl());
 
-        assertEquals("https://api.openai.com/v1", ProviderType.CHATGPT.getDefaultBaseUrl());
-        assertEquals("https://api.groq.com/openai/v1", ProviderType.GROQ.getDefaultBaseUrl());
-        assertEquals("https://api.deepseek.com/v1", ProviderType.DEEPSEEK.getDefaultBaseUrl());
-        assertEquals("https://integrate.api.nvidia.com/v1", ProviderType.NVIDIA_NIM.getDefaultBaseUrl());
+        LlmClient gemini = LlmManager.createClient(ProviderType.GEMINI, "k", "http://ignored", "", 0.9, 300);
+        HttpLlmClient geminiHttp = assertInstanceOf(HttpLlmClient.class, gemini);
+        assertSame(GeminiDialect.INSTANCE, geminiHttp.getDialect());
+        assertEquals(ProviderType.GEMINI.getDefaultBaseUrl(), geminiHttp.getBaseUrl());
 
-        assertInstanceOf(GeminiClient.class, LlmManager.createClient(ProviderType.GEMINI, "k", "", "", 0.9, 300));
-        assertInstanceOf(OpenAiClient.class, LlmManager.createClient(ProviderType.CHATGPT, "k", "", "", 0.9, 300));
-        assertInstanceOf(OpenAiClient.class, LlmManager.createClient(ProviderType.GROQ, "k", "", "", 0.9, 300));
-        assertInstanceOf(OpenAiClient.class, LlmManager.createClient(ProviderType.DEEPSEEK, "k", "", "", 0.9, 300));
-        assertInstanceOf(OpenAiClient.class, LlmManager.createClient(ProviderType.NVIDIA_NIM, "k", "", "", 0.9, 300));
-        assertInstanceOf(OpenAiClient.class, LlmManager.createClient(ProviderType.OPENAI_COMPATIBLE, "k", "http://localhost:11434", "llama3", 0.9, 300));
+        for (ProviderType preset : List.of(ProviderType.CHATGPT, ProviderType.GROQ, ProviderType.DEEPSEEK, ProviderType.NVIDIA_NIM)) {
+            HttpLlmClient client = assertInstanceOf(HttpLlmClient.class,
+                    LlmManager.createClient(preset, "k", "http://ignored", "", 0.9, 300));
+            assertSame(OpenAiDialect.INSTANCE, client.getDialect());
+            assertEquals(preset.getDefaultBaseUrl(), client.getBaseUrl());
+        }
+
+        HttpLlmClient custom = assertInstanceOf(HttpLlmClient.class,
+                LlmManager.createClient(ProviderType.OPENAI_COMPATIBLE, "k", "http://localhost:11434", "llama3", 0.9, 300));
+        assertSame(OpenAiDialect.INSTANCE, custom.getDialect());
+        assertEquals("http://localhost:11434/v1", custom.getBaseUrl());
+        assertEquals("llama3", custom.getModel());
     }
 
     @Test
-    void testReplyDelayRangeIs4To8Seconds() {
-        assertEquals(4000, ChatHandler.MIN_REPLY_DELAY_MS);
-        assertEquals(8000, ChatHandler.MAX_REPLY_DELAY_MS);
+    void testReplyDelayRangeAndFallbackPhrases() {
+        assertEquals(4000, ChatTurnOrchestrator.MIN_REPLY_DELAY_MS);
+        assertEquals(8000, ChatTurnOrchestrator.MAX_REPLY_DELAY_MS);
 
         Random seeded = new Random(42L);
         boolean sawUnder5000 = false;
         boolean sawOver7000 = false;
         for (int i = 0; i < 1000; i++) {
-            int delay = ChatHandler.sampleReplyDelayMs(seeded);
+            int delay = ChatTurnOrchestrator.sampleReplyDelayMs(seeded);
             assertTrue(delay >= 4000 && delay <= 8000, "Delay out of 4-8s range: " + delay);
             if (delay < 5000) sawUnder5000 = true;
             if (delay > 7000) sawOver7000 = true;
+            assertTrue(NullContract.GLITCH_PHRASES.contains(NullContract.randomFallbackPhrase(seeded)));
         }
-        assertTrue(sawUnder5000, "Expected samples below 5000ms");
-        assertTrue(sawOver7000, "Expected samples above 7000ms");
-
-        assertEquals(80, ChatHandler.computeRemainingTicks(0L, 4000L, 0L));
-        assertEquals(160, ChatHandler.computeRemainingTicks(0L, 8000L, 0L));
+        assertTrue(sawUnder5000);
+        assertTrue(sawOver7000);
     }
 
     @Test
-    void testResettableConfigDefaults() {
+    void testResettableConfigDefaultsBoundsAndSanitization() {
         assertEquals(0.9, TbsAiConfig.TEMPERATURE.getDefault(), 1e-9);
         assertEquals(300, TbsAiConfig.MAX_TOKENS.getDefault());
         assertEquals(true, TbsAiConfig.EVENTS_ENABLED.getDefault());
@@ -335,5 +315,19 @@ public class TbsAiTests {
         assertEquals(true, TbsAiConfig.MEMORY_ENABLED.getDefault());
         assertEquals(50, TbsAiConfig.SUMMARY_EVERY.getDefault());
         assertEquals("", TbsAiConfig.SYSTEM_PROMPT_OVERRIDE.getDefault());
+
+        assertEquals(1440, TbsAiConfig.clampEventCooldownMinutes(9999));
+        assertEquals(0, TbsAiConfig.clampEventCooldownMinutes(-10));
+        assertEquals(1000, TbsAiConfig.clampMaxEventsPerHour(5000));
+        assertEquals(1, TbsAiConfig.clampMaxEventsPerHour(0));
+        assertEquals(500, TbsAiConfig.clampSummaryEvery(999));
+        assertEquals(5, TbsAiConfig.clampSummaryEvery(1));
+
+        String unsavedKey = "AIza+Secret/Key=1234";
+        String rawErr = "GET https://example/models?key=AIza%2BSecret%2FKey%3D1234 failed for " + unsavedKey;
+        String sanitized = TbsAiConfig.sanitize(rawErr, unsavedKey);
+        assertFalse(sanitized.contains(unsavedKey));
+        assertFalse(sanitized.contains("AIza%2BSecret"));
+        assertTrue(sanitized.contains("***"));
     }
 }

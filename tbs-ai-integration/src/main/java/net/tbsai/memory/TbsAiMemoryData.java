@@ -10,19 +10,25 @@ import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.saveddata.SavedData;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
 import java.util.UUID;
 
 public class TbsAiMemoryData extends SavedData {
     public static final int MAX_ENTRIES = 1000;
+    public static final long ROLLING_HOUR_TICKS = 72000L;
+
     private final List<MemoryEntry> entries = new ArrayList<>();
     private final List<String> recentEvents = new ArrayList<>();
+    private final Deque<Long> eventHistory1h = new ArrayDeque<>();
     private String summary = "";
     private int entriesSinceLastSummary = 0;
     private long lastRepChangeGameTime = -1L;
     private int messagesSinceRepChange = 0;
+    private long lastEventGameTime = -1L;
 
     public TbsAiMemoryData() {
     }
@@ -47,17 +53,26 @@ public class TbsAiMemoryData extends SavedData {
     }
 
     public synchronized void addEntry(String role, String text, long gameTime) {
+        addEntry(role, text, gameTime, "player".equals(role));
+    }
+
+    public synchronized void addEntry(String role, String text, long gameTime, boolean countForReputation) {
         entries.add(new MemoryEntry(role, text, gameTime));
         entriesSinceLastSummary++;
-        if ("player".equals(role)) {
+        if (countForReputation) {
             messagesSinceRepChange++;
         }
         pruneOldEntries();
         setDirty();
     }
 
+    public synchronized void incrementMessagesSinceRepChange() {
+        messagesSinceRepChange++;
+        setDirty();
+    }
+
     public synchronized List<MemoryEntry> getRecentEntries(int count) {
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() || count <= 0) {
             return Collections.emptyList();
         }
         int fromIndex = Math.max(0, entries.size() - count);
@@ -84,7 +99,7 @@ public class TbsAiMemoryData extends SavedData {
     }
 
     public synchronized void setEntriesSinceLastSummary(int count) {
-        this.entriesSinceLastSummary = count;
+        this.entriesSinceLastSummary = Math.max(0, count);
         setDirty();
     }
 
@@ -100,6 +115,40 @@ public class TbsAiMemoryData extends SavedData {
             }
             setDirty();
         }
+    }
+
+    public synchronized void recordEventExecution(String eventId, long gameTime, boolean trackRateLimits) {
+        addRecentEvent(eventId);
+        if (trackRateLimits) {
+            this.lastEventGameTime = gameTime;
+            this.eventHistory1h.addLast(gameTime);
+            pruneEventHistoryLocked(gameTime - ROLLING_HOUR_TICKS);
+            setDirty();
+        }
+    }
+
+    public synchronized long getLastEventGameTime() {
+        return lastEventGameTime;
+    }
+
+    public synchronized List<Long> getEventHistory1h() {
+        return new ArrayList<>(eventHistory1h);
+    }
+
+    public synchronized int countEventsSince(long cutoffGameTime) {
+        if (pruneEventHistoryLocked(cutoffGameTime)) {
+            setDirty();
+        }
+        return eventHistory1h.size();
+    }
+
+    private boolean pruneEventHistoryLocked(long cutoffGameTime) {
+        boolean removed = false;
+        while (!eventHistory1h.isEmpty() && eventHistory1h.peekFirst() < cutoffGameTime) {
+            eventHistory1h.pollFirst();
+            removed = true;
+        }
+        return removed;
     }
 
     public synchronized String getLastEvent() {
@@ -126,10 +175,12 @@ public class TbsAiMemoryData extends SavedData {
     public synchronized void clear() {
         entries.clear();
         recentEvents.clear();
+        eventHistory1h.clear();
         summary = "";
         entriesSinceLastSummary = 0;
         lastRepChangeGameTime = -1L;
         messagesSinceRepChange = 0;
+        lastEventGameTime = -1L;
         setDirty();
     }
 
@@ -151,6 +202,14 @@ public class TbsAiMemoryData extends SavedData {
             tag.putInt("sinceSummary", entriesSinceLastSummary);
             tag.putLong("lastRepChangeTime", lastRepChangeGameTime);
             tag.putInt("msgsSinceRepChange", messagesSinceRepChange);
+            tag.putLong("lastEventTime", lastEventGameTime);
+
+            long[] eventTimes = new long[eventHistory1h.size()];
+            int idx = 0;
+            for (Long ts : eventHistory1h) {
+                eventTimes[idx++] = ts;
+            }
+            tag.putLongArray("eventHistory1h", eventTimes);
 
             ListTag eventsTag = new ListTag();
             for (String ev : recentEvents) {
@@ -169,11 +228,19 @@ public class TbsAiMemoryData extends SavedData {
             data.entries.add(MemoryEntry.fromNbt(entryTag));
         }
         data.summary = tag.getString("summary");
-        data.entriesSinceLastSummary = tag.getInt("sinceSummary");
+        data.entriesSinceLastSummary = Math.max(0, tag.getInt("sinceSummary"));
         data.lastRepChangeGameTime = tag.contains("lastRepChangeTime", Tag.TAG_LONG)
                 ? tag.getLong("lastRepChangeTime")
                 : -1L;
-        data.messagesSinceRepChange = tag.getInt("msgsSinceRepChange");
+        data.messagesSinceRepChange = Math.max(0, tag.getInt("msgsSinceRepChange"));
+        data.lastEventGameTime = tag.contains("lastEventTime", Tag.TAG_LONG)
+                ? tag.getLong("lastEventTime")
+                : -1L;
+        if (tag.contains("eventHistory1h", Tag.TAG_LONG_ARRAY)) {
+            for (long ts : tag.getLongArray("eventHistory1h")) {
+                data.eventHistory1h.addLast(ts);
+            }
+        }
 
         ListTag eventsTag = tag.getList("recentEvents", Tag.TAG_STRING);
         for (int i = 0; i < eventsTag.size(); i++) {

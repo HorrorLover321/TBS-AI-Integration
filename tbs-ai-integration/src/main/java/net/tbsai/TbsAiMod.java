@@ -13,7 +13,6 @@ import net.tbsai.client.ClientSetup;
 import net.tbsai.command.TbsAiCommands;
 import net.tbsai.config.TbsAiConfig;
 import net.tbsai.event.ChatHandler;
-import net.tbsai.event.TickHandler;
 import net.tbsai.llm.LlmManager;
 import org.slf4j.Logger;
 
@@ -45,9 +44,8 @@ public class TbsAiMod {
             ClientSetup.init(modContainer);
         }
 
-        // Register gameplay event listeners
+        // Register gameplay event listeners (ChatHandler owns chat, tick, logout, and shutdown hooks)
         NeoForge.EVENT_BUS.register(ChatHandler.class);
-        NeoForge.EVENT_BUS.register(TickHandler.class);
         NeoForge.EVENT_BUS.addListener(this::onRegisterCommands);
     }
 

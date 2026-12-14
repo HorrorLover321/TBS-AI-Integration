@@ -4,7 +4,7 @@ plugins {
 }
 
 group = 'net.tbsai'
-version = '1.4'
+version = '1.5'
 
 java {
     toolchain {
@@ -46,31 +46,56 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+tasks.named('processResources', ProcessResources) {
+    def replaceProperties = [
+            mod_version: project.version.toString()
+    ]
+    inputs.properties replaceProperties
+    filesMatching('META-INF/neoforge.mods.toml') {
+        expand replaceProperties
+    }
+}
+
 tasks.named('test', Test) {
     useJUnitPlatform()
+    testLogging {
+        events 'failed', 'skipped'
+        exceptionFormat = 'full'
+        showExceptions = true
+        showCauses = true
+        showStackTraces = true
+    }
 }
 
 // Guardrail: the mod JAR must never bundle TBS/Minecraft/Kotlin classes (they are compileOnly)
 tasks.register('verifyJarContents') {
     group = 'verification'
-    description = 'Fails if the mod JAR bundles forbidden classes (net/thebrokenscript, net/minecraft, kotlin).'
+    description = 'Fails if the mod JAR bundles forbidden classes or unexpanded mod metadata.'
     dependsOn tasks.jar
     def jarProvider = tasks.jar.archiveFile
+    def expectedVersion = project.version.toString()
     doLast {
         def jarFile = jarProvider.get().asFile
         def forbidden = ~/net\/thebrokenscript|net\/minecraft|kotlin/
         def offenders = []
+        String modsToml = null
         new java.util.zip.ZipFile(jarFile).withCloseable { zip ->
             zip.entries().each { entry ->
                 if (entry.name =~ forbidden) {
                     offenders << entry.name
+                }
+                if (entry.name == 'META-INF/neoforge.mods.toml') {
+                    modsToml = zip.getInputStream(entry).getText('UTF-8')
                 }
             }
         }
         if (!offenders.isEmpty()) {
             throw new GradleException("Forbidden entries bundled in ${jarFile.name}:\n  " + offenders.join('\n  '))
         }
-        logger.lifecycle("verifyJarContents: ${jarFile.name} contains no forbidden classes")
+        if (modsToml == null || !modsToml.contains("version=\"${expectedVersion}\"") || modsToml.contains('${mod_version}')) {
+            throw new GradleException("META-INF/neoforge.mods.toml in ${jarFile.name} does not contain expanded version=\"${expectedVersion}\"")
+        }
+        logger.lifecycle("verifyJarContents: ${jarFile.name} passed (version=${expectedVersion}, no forbidden classes)")
     }
 }
 

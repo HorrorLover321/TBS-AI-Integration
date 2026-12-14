@@ -8,9 +8,11 @@ import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.tbsai.config.TbsAiConfig;
+import net.tbsai.event.ChatHandler;
+import net.tbsai.event.EventOutcome;
 import net.tbsai.llm.LlmManager;
 import net.tbsai.memory.TbsAiMemoryData;
-import net.tbsai.tbs.TbsEventsManager;
+import net.tbsai.tbs.NullContract;
 
 public final class TbsAiCommands {
 
@@ -64,7 +66,7 @@ public final class TbsAiCommands {
                                 source.sendSuccess(() -> Component.literal("[TBS AI] Configuration reloaded and HTTP client refreshed."), true);
                                 return 1;
                             } catch (Exception e) {
-                                source.sendFailure(Component.literal("[TBS AI] Reload failed: " + e.getMessage()));
+                                source.sendFailure(Component.literal("[TBS AI] Reload failed: " + TbsAiConfig.sanitize(e.getMessage())));
                                 return 0;
                             }
                         })
@@ -74,25 +76,23 @@ public final class TbsAiCommands {
                         .executes(ctx -> {
                             CommandSourceStack source = ctx.getSource();
                             source.sendSuccess(() -> Component.literal("[TBS AI] Sending test query to provider..."), false);
-                            long startTime = System.currentTimeMillis();
 
-                            LlmManager.getClient().testConnection().whenComplete((resp, err) -> {
-                                source.getServer().execute(() -> {
-                                    if (err != null) {
-                                        String safeErr = TbsAiConfig.sanitize(err.getMessage());
-                                        source.sendFailure(Component.literal("[TBS AI] Test failed: " + safeErr));
-                                    } else {
-                                        long latency = resp.latencyMs() > 0 ? resp.latencyMs() : (System.currentTimeMillis() - startTime);
-                                        source.sendSuccess(() -> Component.literal(String.format(
-                                                "[TBS AI] Test success! Provider: %s | Model: %s | HTTP: %d | Latency: %d ms",
-                                                TbsAiConfig.PROVIDER.get().getDisplayName(),
-                                                TbsAiConfig.MODEL.get(),
-                                                resp.httpStatusCode(),
-                                                latency
-                                        )), false);
-                                    }
-                                });
-                            });
+                            LlmManager.getClient().testConnection().whenComplete((resp, err) ->
+                                    source.getServer().execute(() -> {
+                                        if (err != null) {
+                                            String safeErr = TbsAiConfig.sanitize(err.getMessage());
+                                            source.sendFailure(Component.literal("[TBS AI] Test failed: " + safeErr));
+                                        } else {
+                                            source.sendSuccess(() -> Component.literal(String.format(
+                                                    "[TBS AI] Test success! Provider: %s | Model: %s | HTTP: %d | Latency: %d ms",
+                                                    TbsAiConfig.PROVIDER.get().getDisplayName(),
+                                                    TbsAiConfig.MODEL.get(),
+                                                    resp.httpStatusCode(),
+                                                    resp.latencyMs()
+                                            )), false);
+                                        }
+                                    })
+                            );
                             return 1;
                         })
                 )
@@ -100,27 +100,40 @@ public final class TbsAiCommands {
                 .then(Commands.literal("event")
                         .requires(src -> src.hasPermission(2))
                         .then(Commands.argument("id", StringArgumentType.string())
-                                .suggests((context, builder) -> SharedSuggestionProvider.suggest(TbsEventsManager.getCatalog(), builder))
+                                .suggests((context, builder) -> SharedSuggestionProvider.suggest(NullContract.getEventCatalog(), builder))
                                 .executes(ctx -> {
                                     CommandSourceStack source = ctx.getSource();
                                     if (!(source.getEntity() instanceof ServerPlayer player)) {
                                         source.sendFailure(Component.literal("Event execution requires a player context."));
                                         return 0;
                                     }
-                                    String id = StringArgumentType.getString(ctx, "id").trim().toLowerCase();
-                                    if (!TbsEventsManager.isValidEventId(id)) {
-                                        source.sendFailure(Component.literal("[TBS AI] Unknown TBS event ID: " + id));
-                                        return 0;
-                                    }
+                                    String rawId = StringArgumentType.getString(ctx, "id");
+                                    String displayId = NullContract.normalizeEventId(rawId);
+                                    String label = displayId != null ? displayId : rawId;
 
-                                    boolean executed = TbsEventsManager.tryExecuteEvent(player.serverLevel(), player, id, true);
-                                    if (executed) {
-                                        source.sendSuccess(() -> Component.literal("[TBS AI] Force executed event: " + id), true);
-                                        return 1;
-                                    } else {
-                                        source.sendFailure(Component.literal("[TBS AI] Event " + id + " canExecute() returned false at this player state/location."));
-                                        return 0;
-                                    }
+                                    EventOutcome outcome = ChatHandler.executeCommandEvent(player, rawId);
+                                    return switch (outcome) {
+                                        case EXECUTED -> {
+                                            source.sendSuccess(() -> Component.literal("[TBS AI] Force executed event: " + label), true);
+                                            yield 1;
+                                        }
+                                        case UNKNOWN_ID -> {
+                                            source.sendFailure(Component.literal("[TBS AI] Unknown TBS event ID: " + label));
+                                            yield 0;
+                                        }
+                                        case NOT_REGISTERED -> {
+                                            source.sendFailure(Component.literal("[TBS AI] Event " + label + " is not registered in BCRegistries.EVENT."));
+                                            yield 0;
+                                        }
+                                        case CANNOT_EXECUTE -> {
+                                            source.sendFailure(Component.literal("[TBS AI] Event " + label + " canExecute() returned false at this player state/location."));
+                                            yield 0;
+                                        }
+                                        default -> {
+                                            source.sendFailure(Component.literal("[TBS AI] Event " + label + " failed to execute (" + outcome + ")."));
+                                            yield 0;
+                                        }
+                                    };
                                 })
                         )
                 )

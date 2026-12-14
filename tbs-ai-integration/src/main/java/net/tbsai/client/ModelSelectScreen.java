@@ -9,21 +9,19 @@ import net.minecraft.client.gui.components.events.GuiEventListener;
 import net.minecraft.client.gui.narration.NarratableEntry;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
-import net.tbsai.config.ProviderType;
-import net.tbsai.config.TbsAiConfig;
-import net.tbsai.llm.LlmClient;
-import net.tbsai.llm.LlmManager;
 
 import java.util.List;
-import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
+/**
+ * Thin model picker screen backed entirely by {@link ConfigDraftSession}
+ * with zero direct widget coupling to {@link TbsAiConfigScreen}.
+ */
 public class ModelSelectScreen extends Screen {
-    private final TbsAiConfigScreen parent;
-
-    // Shared in-flight scan so reopening the screen reuses the running request
-    private static CompletableFuture<List<String>> inFlightScan = null;
-    private static ProviderType inFlightProvider = null;
+    private final Screen parent;
+    private final ConfigDraftSession session;
+    private final Consumer<String> onModelPicked;
+    private final Runnable onModelAutoFilled;
 
     private ModelList list;
     private Button scanButton;
@@ -32,9 +30,17 @@ public class ModelSelectScreen extends Screen {
     private String statusMessage = "";
     private int statusColor = 0xFFFFFF;
 
-    public ModelSelectScreen(TbsAiConfigScreen parent) {
+    public ModelSelectScreen(
+            Screen parent,
+            ConfigDraftSession session,
+            Consumer<String> onModelPicked,
+            Runnable onModelAutoFilled
+    ) {
         super(Component.translatable("tbsai.config.model_select.title"));
         this.parent = parent;
+        this.session = session;
+        this.onModelPicked = onModelPicked;
+        this.onModelAutoFilled = onModelAutoFilled;
     }
 
     @Override
@@ -56,22 +62,25 @@ public class ModelSelectScreen extends Screen {
 
         scanButton.active = !scanning;
 
-        // Auto-scan on open when the session cache is empty; cached lists are shown without a network request
-        if (!scanning && TbsAiConfigScreen.getSessionModels(parent.getSelectedProvider()).isEmpty()) {
+        // Auto-scan on open when cache for the active provider/baseUrl is empty
+        if (!scanning && session.getCachedModels().isEmpty()) {
             scanModelsAsync();
         }
     }
 
     private void refreshList() {
         list.clearModels();
-        String currentModel = parent.getModelInput();
-        for (String model : TbsAiConfigScreen.getSessionModels(parent.getSelectedProvider())) {
+        String currentModel = session.getModel().trim();
+        for (String model : session.getCachedModels()) {
             list.addModel(model, model.equals(currentModel), this::selectModel);
         }
     }
 
     private void selectModel(String model) {
-        parent.onModelPicked(model);
+        session.pickModel(model);
+        if (onModelPicked != null) {
+            onModelPicked.accept(model);
+        }
         onClose();
     }
 
@@ -81,36 +90,22 @@ public class ModelSelectScreen extends Screen {
         statusMessage = Component.translatable("tbsai.config.model_select.scanning").getString();
         statusColor = 0xFFFF55;
 
-        ProviderType provider = parent.getSelectedProvider();
-        CompletableFuture<List<String>> future;
-        if (inFlightScan != null && !inFlightScan.isDone() && inFlightProvider == provider) {
-            future = inFlightScan;
-        } else {
-            LlmClient scanner = LlmManager.createClient(
-                    provider,
-                    parent.getApiKeyInput(),
-                    parent.getBaseUrlInput(),
-                    parent.getModelInput(),
-                    0.9,
-                    300
-            );
-            future = scanner.scanModels();
-            inFlightScan = future;
-            inFlightProvider = provider;
-        }
-
-        // The callback updates the session cache even if this screen gets closed before completion
-        future.whenComplete((models, err) -> Minecraft.getInstance().execute(() -> {
+        session.scanModels().whenComplete((result, err) -> Minecraft.getInstance().execute(() -> {
             scanning = false;
             scanButton.active = true;
             if (err != null) {
                 statusMessage = Component.translatable("tbsai.config.model_select.error",
-                        TbsAiConfig.sanitize(err.getMessage())).getString();
+                        session.sanitizeError(err.getMessage())).getString();
+                statusColor = 0xFF5555;
+            } else if (!result.success()) {
+                statusMessage = Component.translatable("tbsai.config.model_select.error",
+                        result.errorMessage()).getString();
                 statusColor = 0xFF5555;
             } else {
-                TbsAiConfigScreen.updateSessionModels(provider, models);
-                parent.applyScannedDefaultModel(models);
-                statusMessage = Component.translatable("tbsai.config.model_select.scanned", models.size()).getString();
+                if (result.autoFilledModel() && onModelAutoFilled != null) {
+                    onModelAutoFilled.run();
+                }
+                statusMessage = Component.translatable("tbsai.config.model_select.scanned", result.models().size()).getString();
                 statusColor = 0x55FF55;
                 if (list != null) {
                     refreshList();
@@ -124,7 +119,6 @@ public class ModelSelectScreen extends Screen {
         super.render(graphics, mouseX, mouseY, partialTick);
 
         list.render(graphics, mouseX, mouseY, partialTick);
-
         graphics.drawCenteredString(this.font, this.title, this.width / 2, 10, 0xFFFFFF);
 
         if (!list.hasEntries()) {
