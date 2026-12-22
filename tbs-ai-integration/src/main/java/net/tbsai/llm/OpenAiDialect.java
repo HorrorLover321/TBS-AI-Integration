@@ -33,10 +33,31 @@ public final class OpenAiDialect implements ProviderDialect {
         while (normalized.endsWith("/")) {
             normalized = normalized.substring(0, normalized.length() - 1).trim();
         }
-        if (!normalized.endsWith("/v1")) {
+        boolean strippedCompletions = false;
+        if (normalized.endsWith("/chat/completions")) {
+            normalized = normalized.substring(0, normalized.length() - "/chat/completions".length());
+            while (normalized.endsWith("/")) {
+                normalized = normalized.substring(0, normalized.length() - 1).trim();
+            }
+            strippedCompletions = true;
+        }
+        if (!strippedCompletions && hasEmptyPath(normalized)) {
             normalized = normalized + "/v1";
         }
         return normalized;
+    }
+
+    private static boolean hasEmptyPath(String url) {
+        try {
+            URI uri = URI.create(url);
+            if (uri.getScheme() != null && uri.getRawAuthority() != null) {
+                String path = uri.getPath();
+                return path == null || path.isEmpty() || "/".equals(path);
+            }
+        } catch (IllegalArgumentException ignored) {
+            // Preserve non-URI inputs verbatim
+        }
+        return false;
     }
 
     @Override
@@ -142,35 +163,141 @@ public final class OpenAiDialect implements ProviderDialect {
 
     @Override
     public String extractCompletionText(String responseBody) {
-        JsonObject root = JsonParser.parseString(responseBody).getAsJsonObject();
-        if (root.has("choices") && root.get("choices").isJsonArray()) {
-            JsonArray choices = root.getAsJsonArray("choices");
-            if (!choices.isEmpty()) {
-                JsonObject first = choices.get(0).getAsJsonObject();
-                if (first.has("message") && first.get("message").isJsonObject()) {
-                    JsonObject msg = first.getAsJsonObject("message");
-                    if (msg.has("content") && !msg.get("content").isJsonNull()) {
-                        return msg.get("content").getAsString();
-                    }
-                }
+        JsonObject root = parseRootObject(responseBody);
+        boolean hasChoices = root.has("choices") && root.get("choices").isJsonArray()
+                && !root.getAsJsonArray("choices").isEmpty();
+        if (!hasChoices) {
+            if (root.has("error") && !root.get("error").isJsonNull()) {
+                throw new IllegalStateException("OpenAI API error: " + extractErrorSummary(root.get("error")));
             }
+            throw new IllegalStateException("OpenAI response missing 'choices'");
         }
-        return "";
+
+        JsonElement firstEl = root.getAsJsonArray("choices").get(0);
+        if (!firstEl.isJsonObject()) {
+            throw new IllegalStateException("OpenAI response contains invalid choice entry");
+        }
+        JsonObject first = firstEl.getAsJsonObject();
+        String finishReason = readOptionalString(first, "finish_reason");
+
+        if (!first.has("message") || !first.get("message").isJsonObject()) {
+            throw new IllegalStateException("OpenAI response choice missing 'message'");
+        }
+        JsonObject msg = first.getAsJsonObject("message");
+        String content = extractMessageContent(msg);
+        if (content != null && !content.isBlank()) {
+            return content;
+        }
+
+        boolean hasReasoning = hasNonBlankString(msg, "reasoning") || hasNonBlankString(msg, "reasoning_content");
+        if (hasReasoning && "length".equalsIgnoreCase(finishReason)) {
+            throw new IllegalStateException(
+                    "OpenAI response returned empty content (reasoning exhausted max_tokens; increase maxTokens or pick another model)"
+            );
+        }
+        if (hasReasoning) {
+            throw new IllegalStateException(
+                    "OpenAI response returned reasoning without message content"
+                            + (finishReason != null ? " (finish_reason=" + finishReason + ")" : "")
+            );
+        }
+        throw new IllegalStateException(
+                "OpenAI response returned empty or null message content"
+                        + (finishReason != null ? " (finish_reason=" + finishReason + ")" : "")
+        );
     }
 
     @Override
     public List<String> parseModels(String responseBody) {
         List<String> modelsList = new ArrayList<>();
-        JsonObject root = JsonParser.parseString(responseBody).getAsJsonObject();
-        if (root.has("data") && root.get("data").isJsonArray()) {
-            for (JsonElement el : root.getAsJsonArray("data")) {
-                if (el.isJsonObject() && el.getAsJsonObject().has("id")) {
-                    modelsList.add(el.getAsJsonObject().get("id").getAsString());
+        JsonObject root = parseRootObject(responseBody);
+        if (!root.has("data") || !root.get("data").isJsonArray()) {
+            if (root.has("error") && !root.get("error").isJsonNull()) {
+                throw new IllegalStateException("OpenAI models API error: " + extractErrorSummary(root.get("error")));
+            }
+            return modelsList;
+        }
+        for (JsonElement el : root.getAsJsonArray("data")) {
+            if (!el.isJsonObject()) {
+                continue;
+            }
+            JsonElement idEl = el.getAsJsonObject().get("id");
+            if (idEl != null && idEl.isJsonPrimitive() && idEl.getAsJsonPrimitive().isString()) {
+                String id = idEl.getAsString().trim();
+                if (!id.isEmpty()) {
+                    modelsList.add(id);
                 }
             }
         }
         Collections.sort(modelsList);
         return modelsList;
+    }
+
+    private static JsonObject parseRootObject(String responseBody) {
+        if (responseBody == null || responseBody.isBlank()) {
+            throw new IllegalStateException("OpenAI returned an empty response body");
+        }
+        JsonElement parsed;
+        try {
+            parsed = JsonParser.parseString(responseBody);
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("OpenAI returned invalid JSON response", e);
+        }
+        if (!parsed.isJsonObject()) {
+            throw new IllegalStateException("OpenAI returned non-object JSON response");
+        }
+        return parsed.getAsJsonObject();
+    }
+
+    private static String extractMessageContent(JsonObject msg) {
+        JsonElement contentEl = msg.get("content");
+        if (contentEl == null || contentEl.isJsonNull()) {
+            return null;
+        }
+        if (contentEl.isJsonPrimitive() && contentEl.getAsJsonPrimitive().isString()) {
+            return contentEl.getAsString();
+        }
+        if (contentEl.isJsonArray()) {
+            StringBuilder sb = new StringBuilder();
+            for (JsonElement part : contentEl.getAsJsonArray()) {
+                if (part.isJsonObject()) {
+                    String text = readOptionalString(part.getAsJsonObject(), "text");
+                    if (text != null) {
+                        sb.append(text);
+                    }
+                } else if (part.isJsonPrimitive() && part.getAsJsonPrimitive().isString()) {
+                    sb.append(part.getAsString());
+                }
+            }
+            return sb.toString();
+        }
+        return null;
+    }
+
+    private static boolean hasNonBlankString(JsonObject obj, String key) {
+        String val = readOptionalString(obj, key);
+        return val != null && !val.isBlank();
+    }
+
+    private static String readOptionalString(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        if (el != null && el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
+            return el.getAsString();
+        }
+        return null;
+    }
+
+    private static String extractErrorSummary(JsonElement errorEl) {
+        if (errorEl.isJsonObject()) {
+            JsonObject errObj = errorEl.getAsJsonObject();
+            String message = readOptionalString(errObj, "message");
+            if (message != null && !message.isBlank()) {
+                return message;
+            }
+        } else if (errorEl.isJsonPrimitive()) {
+            return errorEl.getAsString();
+        }
+        return errorEl.toString();
     }
 
     private static HttpRequest buildPostRequest(String url, String apiKey, String jsonBody, Duration timeout) {

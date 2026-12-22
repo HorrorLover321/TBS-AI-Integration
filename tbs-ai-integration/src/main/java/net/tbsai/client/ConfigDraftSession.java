@@ -136,6 +136,7 @@ public final class ConfigDraftSession {
         private final Map<ScanCacheKey, List<String>> cachedModels = new ConcurrentHashMap<>();
         private CompletableFuture<List<String>> inFlightScan = null;
         private ScanCacheKey inFlightKey = null;
+        private String inFlightApiKey = null;
 
         public List<String> get(ScanCacheKey key) {
             return cachedModels.getOrDefault(key, Collections.emptyList());
@@ -149,12 +150,24 @@ public final class ConfigDraftSession {
                 ScanCacheKey key,
                 Supplier<CompletableFuture<List<String>>> launcher
         ) {
-            if (inFlightScan != null && !inFlightScan.isDone() && Objects.equals(inFlightKey, key)) {
+            return startOrJoin(key, "", launcher);
+        }
+
+        public synchronized CompletableFuture<List<String>> startOrJoin(
+                ScanCacheKey key,
+                String apiKey,
+                Supplier<CompletableFuture<List<String>>> launcher
+        ) {
+            String normalizedKey = apiKey != null ? apiKey.trim() : "";
+            if (inFlightScan != null && !inFlightScan.isDone()
+                    && Objects.equals(inFlightKey, key)
+                    && Objects.equals(inFlightApiKey, normalizedKey)) {
                 return inFlightScan;
             }
             CompletableFuture<List<String>> future = launcher.get();
             inFlightScan = future;
             inFlightKey = key;
+            inFlightApiKey = normalizedKey;
             future.whenComplete((ignoredModels, ignoredErr) -> clearIfCurrent(future));
             return future;
         }
@@ -163,6 +176,7 @@ public final class ConfigDraftSession {
             if (inFlightScan == completed) {
                 inFlightScan = null;
                 inFlightKey = null;
+                inFlightApiKey = null;
             }
         }
     }
@@ -410,9 +424,7 @@ public final class ConfigDraftSession {
                 : selectedProvider.getDefaultBaseUrl()).trim();
 
         double temp = parseDoubleOrFallback(temperatureText, currentSaved.temperature());
-        if (isValidDouble(temperatureText)) {
-            temp = TbsAiConfig.clampTemperature(temp);
-        }
+        temp = TbsAiConfig.clampTemperature(temp);
 
         int tokens = parseIntOrFallback(maxTokensText, currentSaved.maxTokens());
         if (isValidInt(maxTokensText)) {
@@ -524,6 +536,7 @@ public final class ConfigDraftSession {
 
         CompletableFuture<List<String>> scanFuture = modelScanCache.startOrJoin(
                 originatingKey,
+                keySnapshot,
                 () -> clientFactory.create(
                         providerSnapshot,
                         keySnapshot,
@@ -564,15 +577,20 @@ public final class ConfigDraftSession {
     }
 
     private static boolean isValidDouble(String text) {
+        if (text == null) {
+            return false;
+        }
         try {
-            Double.parseDouble(text.trim());
-            return true;
+            return Double.isFinite(Double.parseDouble(text.trim()));
         } catch (Exception e) {
             return false;
         }
     }
 
     private static boolean isValidInt(String text) {
+        if (text == null) {
+            return false;
+        }
         try {
             Integer.parseInt(text.trim());
             return true;
@@ -582,14 +600,22 @@ public final class ConfigDraftSession {
     }
 
     private static double parseDoubleOrFallback(String text, double fallback) {
+        double safeFallback = Double.isFinite(fallback) ? fallback : TbsAiConfig.DEFAULT_TEMPERATURE;
+        if (text == null) {
+            return safeFallback;
+        }
         try {
-            return Double.parseDouble(text.trim());
+            double parsed = Double.parseDouble(text.trim());
+            return Double.isFinite(parsed) ? parsed : safeFallback;
         } catch (Exception e) {
-            return fallback;
+            return safeFallback;
         }
     }
 
     private static int parseIntOrFallback(String text, int fallback) {
+        if (text == null) {
+            return fallback;
+        }
         try {
             return Integer.parseInt(text.trim());
         } catch (Exception e) {
@@ -598,8 +624,12 @@ public final class ConfigDraftSession {
     }
 
     private static boolean isDoubleEqual(String text, double target) {
+        if (text == null || !Double.isFinite(target)) {
+            return false;
+        }
         try {
-            return Math.abs(Double.parseDouble(text.trim()) - target) < 1e-9;
+            double parsed = Double.parseDouble(text.trim());
+            return Double.isFinite(parsed) && Math.abs(parsed - target) < 1e-9;
         } catch (Exception e) {
             return false;
         }

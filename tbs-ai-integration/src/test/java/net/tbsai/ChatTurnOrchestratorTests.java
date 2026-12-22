@@ -413,4 +413,127 @@ public class ChatTurnOrchestratorTests {
         advanceTicks(orchestrator, world, 200);
         assertTrue(world.sentLines.isEmpty(), "Logged-out player must receive no scheduled lines");
     }
+
+    @Test
+    void testMemoryDisabledSkipsHistoryStorageAndPromptContext() {
+        UUID playerId = UUID.randomUUID();
+        InMemoryWorldAdapter world = new InMemoryWorldAdapter();
+        world.activePlayers.add(playerId);
+        TbsAiMemoryData memory = world.getMemory(playerId);
+        memory.setSummary("Pre-existing summary.");
+
+        OrchestratorSettings disabledMemory = new OrchestratorSettings(
+                true, false, 5,
+                false, 0, 4, 20,
+                0, "", false
+        );
+
+        StubLlmClient llm = new StubLlmClient();
+        llm.generateQueue.add(CompletableFuture.completedFuture(new LlmResponse(List.of("Reply 1"), null, 0, 200, 10, "")));
+        llm.generateQueue.add(CompletableFuture.completedFuture(new LlmResponse(List.of("Reply 2"), null, 0, 200, 10, "")));
+
+        ChatTurnOrchestrator orchestrator = new ChatTurnOrchestrator(
+                world, () -> llm, () -> disabledMemory, () -> 1000L, new Random(1L)
+        );
+
+        orchestrator.onPlayerChat(playerId, "first hello", 100L);
+        orchestrator.onPlayerChat(playerId, "second hello", 120L);
+
+        assertEquals(0, memory.getEntryCount(), "memoryEnabled=false must not record dialogue entries");
+        assertEquals(0, llm.summarizeCalls, "memoryEnabled=false must not trigger summary");
+        assertFalse(llm.capturedUserPrompts.get(1).contains("RECENT DIALOGUE HISTORY:"));
+        assertFalse(llm.capturedUserPrompts.get(1).contains("PREVIOUS ENCOUNTERS SUMMARY:"));
+    }
+
+    @Test
+    void testNoDuplicateCurrentMessageAndChronologicalInFlightOrdering() {
+        UUID playerId = UUID.randomUUID();
+        InMemoryWorldAdapter world = new InMemoryWorldAdapter();
+        world.activePlayers.add(playerId);
+
+        StubLlmClient llm = new StubLlmClient();
+        CompletableFuture<LlmResponse> fA = new CompletableFuture<>();
+        CompletableFuture<LlmResponse> fC = new CompletableFuture<>();
+        llm.generateQueue.add(fA);
+        llm.generateQueue.add(fC);
+
+        ChatTurnOrchestrator orchestrator = new ChatTurnOrchestrator(
+                world, () -> llm, OrchestratorSettings::defaults, () -> 10_000L, new Random(4L)
+        );
+
+        orchestrator.onPlayerChat(playerId, "msg A", 100L);
+        String promptA = llm.capturedUserPrompts.get(0);
+        int occurrencesA = promptA.split("msg A", -1).length - 1;
+        assertEquals(1, occurrencesA, "Current message must not be duplicated in history and current message");
+
+        orchestrator.onPlayerChat(playerId, "msg B", 110L);
+        orchestrator.onPlayerChat(playerId, "msg C", 120L);
+
+        fA.complete(new LlmResponse(List.of("Reply A"), null, 0, 200, 20, ""));
+        String promptC = llm.capturedUserPrompts.get(1);
+        int occurrencesC = promptC.split("msg C", -1).length - 1;
+        assertEquals(1, occurrencesC, "Pending message C must appear once in prompt C");
+        assertTrue(promptC.contains("player: msg A\nnull: Reply A\nplayer: msg B"),
+                "History before msg C must preserve chronological order: " + promptC);
+
+        fC.complete(new LlmResponse(List.of("Reply C"), null, 0, 200, 20, ""));
+
+        List<String> chronological = world.getMemory(playerId).getRecentEntries(10).stream()
+                .map(e -> e.role() + ":" + e.text())
+                .toList();
+        assertEquals(
+                List.of("player:msg A", "null:Reply A", "player:msg B", "player:msg C", "null:Reply C"),
+                chronological
+        );
+    }
+
+    @Test
+    void testAsyncSummaryPreservesEntriesAddedWhileInFlightAndBackwardGameTimeUnblocksGates() {
+        UUID playerId = UUID.randomUUID();
+        InMemoryWorldAdapter world = new InMemoryWorldAdapter();
+        world.activePlayers.add(playerId);
+
+        OrchestratorSettings settings = new OrchestratorSettings(
+                true, true, 5,
+                true, 100, 4, 1,
+                0, "", false
+        );
+
+        StubLlmClient llm = new StubLlmClient();
+        CompletableFuture<String> summaryInFlight = new CompletableFuture<>();
+        llm.summarizeQueue.add(summaryInFlight);
+
+        ChatTurnOrchestrator orchestrator = new ChatTurnOrchestrator(
+                world, () -> llm, () -> settings, () -> 10_000L, new Random(9L)
+        );
+
+        TbsAiMemoryData memory = world.getMemory(playerId);
+        for (int i = 0; i < 4; i++) {
+            memory.addEntry("player", "seed " + i, 100L + i);
+        }
+        llm.generateQueue.add(CompletableFuture.completedFuture(new LlmResponse(List.of("Null 1"), null, 0, 200, 10, "")));
+        orchestrator.onPlayerChat(playerId, "trigger summary", 200L);
+        assertEquals(6, memory.getEntriesSinceLastSummary());
+        assertEquals(1, llm.summarizeCalls);
+
+        // Add 4 more entries while summary is still in flight (total 10)
+        for (int i = 0; i < 4; i++) {
+            memory.addEntry("player", "during summary " + i, 300L + i);
+        }
+        assertEquals(10, memory.getEntriesSinceLastSummary());
+
+        summaryInFlight.complete("Updated summary.");
+        assertEquals(4, memory.getEntriesSinceLastSummary(),
+                "Entries added while async summary was in flight must not be lost");
+
+        // Backward gameTime jump (50000 -> 1000) must not trap reputation or event rate limits
+        memory.markReputationChanged(50_000L);
+        for (int i = 0; i < NullContract.REPUTATION_MIN_MESSAGES; i++) {
+            memory.incrementMessagesSinceRepChange();
+        }
+        assertTrue(ChatTurnOrchestrator.canChangeReputation(memory, 1000L));
+
+        memory.recordEventExecution("null_scare", 50_000L, true);
+        assertTrue(ChatTurnOrchestrator.canTriggerEvent(memory, 1000L, settings));
+    }
 }

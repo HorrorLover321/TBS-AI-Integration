@@ -32,6 +32,7 @@ public final class HttpLlmClient implements LlmClient {
 
     private static final HttpClient SHARED_HTTP_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(15))
+            .followRedirects(HttpClient.Redirect.NORMAL)
             .build();
 
     private final HttpClient httpClient;
@@ -85,7 +86,7 @@ public final class HttpLlmClient implements LlmClient {
         this.apiKey = apiKey != null ? apiKey.trim() : "";
         this.baseUrl = dialect.normalizeBaseUrl(baseUrl);
         this.model = model != null ? model.trim() : "";
-        this.temperature = temperature;
+        this.temperature = TbsAiConfig.clampTemperature(temperature);
         this.maxTokens = maxTokens;
         this.requestTimeout = requestTimeout != null ? requestTimeout : DEFAULT_REQUEST_TIMEOUT;
         this.retryDelayMs = Math.max(0L, retryDelayMs);
@@ -114,7 +115,7 @@ public final class HttpLlmClient implements LlmClient {
         HttpRequest initialRequest;
         try {
             initialRequest = dialect.buildGenerateRequest(
-                    baseUrl, apiKey, model, temperature, maxTokens, systemPrompt, userPrompt, true, requestTimeout
+                    baseUrl, apiKey, model, temperature, maxTokens, systemPrompt, userPrompt, true, true, requestTimeout
             );
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(sanitizeException(e));
@@ -125,7 +126,21 @@ public final class HttpLlmClient implements LlmClient {
                 .thenCompose(resp -> {
                     if (dialect.shouldRetryWithoutStructuredOutput(resp.statusCode(), resp.body())) {
                         HttpRequest fallbackRequest = dialect.buildGenerateRequest(
-                                baseUrl, apiKey, model, temperature, maxTokens, systemPrompt, userPrompt, false, requestTimeout
+                                baseUrl, apiKey, model, temperature, maxTokens, systemPrompt, userPrompt, false, true, requestTimeout
+                        );
+                        return executeWithRetry(fallbackRequest, 0).thenCompose(fallbackResp -> {
+                            if (dialect.shouldRetryWithoutThinkingConfig(fallbackResp.statusCode(), fallbackResp.body())) {
+                                HttpRequest plainRequest = dialect.buildGenerateRequest(
+                                        baseUrl, apiKey, model, temperature, maxTokens, systemPrompt, userPrompt, false, false, requestTimeout
+                                );
+                                return executeWithRetry(plainRequest, 0);
+                            }
+                            return CompletableFuture.completedFuture(fallbackResp);
+                        });
+                    }
+                    if (dialect.shouldRetryWithoutThinkingConfig(resp.statusCode(), resp.body())) {
+                        HttpRequest fallbackRequest = dialect.buildGenerateRequest(
+                                baseUrl, apiKey, model, temperature, maxTokens, systemPrompt, userPrompt, true, false, requestTimeout
                         );
                         return executeWithRetry(fallbackRequest, 0);
                     }
@@ -137,7 +152,7 @@ public final class HttpLlmClient implements LlmClient {
                     if (code < 200 || code >= 300) {
                         throw new RuntimeException(dialect.name() + " HTTP " + code + ": " + sanitize(resp.body()));
                     }
-                    String text = safeExtractText(resp.body());
+                    String text = extractTextOrThrow(resp.body());
                     return NullContract.parseResponse(text, code, latency);
                 });
 
@@ -155,19 +170,29 @@ public final class HttpLlmClient implements LlmClient {
         HttpRequest request;
         try {
             request = dialect.buildSummarizeRequest(
-                    baseUrl, apiKey, model, SUMMARY_TEMPERATURE, SUMMARY_MAX_TOKENS, summaryPrompt, requestTimeout
+                    baseUrl, apiKey, model, SUMMARY_TEMPERATURE, SUMMARY_MAX_TOKENS, summaryPrompt, true, requestTimeout
             );
         } catch (RuntimeException e) {
             return CompletableFuture.failedFuture(sanitizeException(e));
         }
 
-        CompletableFuture<String> result = executeWithRetry(request, 1).thenApply(resp -> {
-            int code = resp.statusCode();
-            if (code < 200 || code >= 300) {
-                throw new RuntimeException(dialect.name() + " summarize HTTP " + code + ": " + sanitize(resp.body()));
-            }
-            return safeExtractText(resp.body());
-        });
+        CompletableFuture<String> result = executeWithRetry(request, 1)
+                .thenCompose(resp -> {
+                    if (dialect.shouldRetryWithoutThinkingConfig(resp.statusCode(), resp.body())) {
+                        HttpRequest fallbackRequest = dialect.buildSummarizeRequest(
+                                baseUrl, apiKey, model, SUMMARY_TEMPERATURE, SUMMARY_MAX_TOKENS, summaryPrompt, false, requestTimeout
+                        );
+                        return executeWithRetry(fallbackRequest, 0);
+                    }
+                    return CompletableFuture.completedFuture(resp);
+                })
+                .thenApply(resp -> {
+                    int code = resp.statusCode();
+                    if (code < 200 || code >= 300) {
+                        throw new RuntimeException(dialect.name() + " summarize HTTP " + code + ": " + sanitize(resp.body()));
+                    }
+                    return extractTextOrThrow(resp.body());
+                });
 
         return sanitizeFailures(result);
     }
@@ -201,7 +226,16 @@ public final class HttpLlmClient implements LlmClient {
 
     @Override
     public CompletableFuture<LlmResponse> testConnection() {
-        return generate(TEST_SYSTEM_PROMPT, TEST_USER_PROMPT);
+        CompletableFuture<LlmResponse> result = generate(TEST_SYSTEM_PROMPT, TEST_USER_PROMPT)
+                .thenApply(resp -> {
+                    if (resp == null || resp.messages().isEmpty()) {
+                        throw new IllegalStateException(
+                                dialect.name() + " returned no usable message content (response may be empty or truncated)"
+                        );
+                    }
+                    return resp;
+                });
+        return sanitizeFailures(result);
     }
 
     private CompletableFuture<HttpResponse<String>> executeWithRetry(HttpRequest request, int retriesLeft) {
@@ -224,13 +258,22 @@ public final class HttpLlmClient implements LlmClient {
         return code == 429 || (code >= 500 && code < 600);
     }
 
-    private String safeExtractText(String body) {
+    private String extractTextOrThrow(String body) {
+        String text;
         try {
-            return dialect.extractCompletionText(body);
+            text = dialect.extractCompletionText(body);
+        } catch (RuntimeException e) {
+            TbsAiMod.LOGGER.error("Failed to parse {} response: {}", dialect.name(), sanitize(e.getMessage()));
+            throw e;
         } catch (Throwable t) {
-            TbsAiMod.LOGGER.error("Failed to parse {} response: {}", dialect.name(), sanitize(t.getMessage()));
-            return "";
+            String msg = sanitize(t.getMessage());
+            TbsAiMod.LOGGER.error("Failed to parse {} response: {}", dialect.name(), msg);
+            throw new IllegalStateException(dialect.name() + " response parse error: " + msg, t);
         }
+        if (text == null || text.isBlank()) {
+            throw new IllegalStateException(dialect.name() + " returned empty content");
+        }
+        return text;
     }
 
     private <T> CompletableFuture<T> sanitizeFailures(CompletableFuture<T> future) {

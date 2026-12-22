@@ -88,8 +88,13 @@ public class TbsAiMemoryData extends SavedData {
     }
 
     public synchronized void setSummary(String summary) {
+        setSummary(summary, this.entriesSinceLastSummary);
+    }
+
+    public synchronized void setSummary(String summary, int consumedEntries) {
         this.summary = summary != null ? summary : "";
-        this.entriesSinceLastSummary = 0;
+        int decrement = Math.max(0, consumedEntries);
+        this.entriesSinceLastSummary = Math.max(0, this.entriesSinceLastSummary - decrement);
         pruneOldEntries();
         setDirty();
     }
@@ -120,9 +125,9 @@ public class TbsAiMemoryData extends SavedData {
     public synchronized void recordEventExecution(String eventId, long gameTime, boolean trackRateLimits) {
         addRecentEvent(eventId);
         if (trackRateLimits) {
+            pruneEventHistoryLocked(gameTime - ROLLING_HOUR_TICKS, gameTime);
             this.lastEventGameTime = gameTime;
             this.eventHistory1h.addLast(gameTime);
-            pruneEventHistoryLocked(gameTime - ROLLING_HOUR_TICKS);
             setDirty();
         }
     }
@@ -135,20 +140,25 @@ public class TbsAiMemoryData extends SavedData {
         return new ArrayList<>(eventHistory1h);
     }
 
-    public synchronized int countEventsSince(long cutoffGameTime) {
-        if (pruneEventHistoryLocked(cutoffGameTime)) {
+    public synchronized int countEventsInRollingHour(long currentGameTime) {
+        if (pruneEventHistoryLocked(currentGameTime - ROLLING_HOUR_TICKS, currentGameTime)) {
             setDirty();
         }
         return eventHistory1h.size();
     }
 
-    private boolean pruneEventHistoryLocked(long cutoffGameTime) {
-        boolean removed = false;
-        while (!eventHistory1h.isEmpty() && eventHistory1h.peekFirst() < cutoffGameTime) {
-            eventHistory1h.pollFirst();
-            removed = true;
+    public synchronized int countEventsSince(long cutoffGameTime) {
+        long upperBound = cutoffGameTime <= Long.MAX_VALUE - ROLLING_HOUR_TICKS
+                ? cutoffGameTime + ROLLING_HOUR_TICKS
+                : Long.MAX_VALUE;
+        if (pruneEventHistoryLocked(cutoffGameTime, upperBound)) {
+            setDirty();
         }
-        return removed;
+        return eventHistory1h.size();
+    }
+
+    private boolean pruneEventHistoryLocked(long cutoffGameTime, long currentGameTime) {
+        return eventHistory1h.removeIf(ts -> ts < cutoffGameTime || ts > currentGameTime);
     }
 
     public synchronized String getLastEvent() {

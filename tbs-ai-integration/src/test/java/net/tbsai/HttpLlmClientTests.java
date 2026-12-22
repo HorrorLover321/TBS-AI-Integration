@@ -210,4 +210,147 @@ public class HttpLlmClientTests {
         ExecutionException missingErr = assertThrows(ExecutionException.class, () -> missingKeyClient.scanModels().get());
         assertInstanceOf(IllegalStateException.class, missingErr.getCause());
     }
+
+    @Test
+    void testHttp200InvalidHtmlErrorJsonAndNullContentFailInsteadOfSilentSuccess() {
+        server.createContext("/html/chat/completions", ex -> {
+            byte[] bytes = "<html><body>502 Bad Gateway</body></html>".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "text/html");
+            ex.sendResponseHeaders(200, bytes.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(bytes);
+            }
+        });
+        server.createContext("/errjson/chat/completions", ex ->
+                sendJson(ex, 200, "{\"error\":{\"message\":\"quota exceeded\"}}")
+        );
+        server.createContext("/nullcontent/chat/completions", ex ->
+                sendJson(ex, 200, """
+                        {
+                          "choices": [{
+                            "finish_reason": "length",
+                            "message": {
+                              "role": "assistant",
+                              "content": null,
+                              "reasoning_content": "Let me think..."
+                            }
+                          }]
+                        }
+                        """)
+        );
+        server.createContext("/truncated/chat/completions", ex ->
+                sendJson(ex, 200, """
+                        {
+                          "choices": [{
+                            "finish_reason": "length",
+                            "message": {
+                              "role": "assistant",
+                              "content": "{\\n  \\"messages\\": ["
+                            }
+                          }]
+                        }
+                        """)
+        );
+
+        HttpLlmClient htmlClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/html", "m", 0.9, 300, 0L);
+        assertThrows(ExecutionException.class, () -> htmlClient.testConnection().get());
+
+        HttpLlmClient errClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/errjson", "m", 0.9, 300, 0L);
+        ExecutionException errEx = assertThrows(ExecutionException.class, () -> errClient.testConnection().get());
+        assertTrue(errEx.getCause().getMessage().contains("quota exceeded"));
+
+        HttpLlmClient nullClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/nullcontent", "m", 0.9, 300, 0L);
+        ExecutionException nullEx = assertThrows(ExecutionException.class, () -> nullClient.testConnection().get());
+        assertTrue(nullEx.getCause().getMessage().toLowerCase().contains("reasoning"));
+
+        HttpLlmClient truncatedClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/truncated", "m", 0.9, 300, 0L);
+        assertThrows(ExecutionException.class, () -> truncatedClient.testConnection().get());
+    }
+
+    @Test
+    void testGeminiThinkingConfigAndThoughtPartFilteringAndFallback() throws Exception {
+        List<JsonObject> capturedBodies = new CopyOnWriteArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+
+        server.createContext("/v1beta/models/gemini-3.5-flash:generateContent", ex -> {
+            String body = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            capturedBodies.add(JsonParser.parseString(body).getAsJsonObject());
+            if (calls.incrementAndGet() == 1) {
+                sendJson(ex, 400, "{\"error\":{\"code\":400,\"message\":\"Unknown field thinkingConfig\"}}");
+            } else {
+                sendJson(ex, 200, """
+                        {
+                          "candidates": [{
+                            "content": {
+                              "parts": [
+                                {"text": "Let me think about Null's response...", "thought": true},
+                                {"text": null},
+                                {"text": "{\\"messages\\":[\\"I see you\\"],\\"event\\":\\"null_scare\\",\\"reputation_change\\":-3}"}
+                              ]
+                            }
+                          }]
+                        }
+                        """);
+            }
+        });
+
+        HttpLlmClient client = new HttpLlmClient(
+                GeminiDialect.INSTANCE, "AIzaKey1234", baseUrl + "/v1beta", "gemini-3.5-flash", Double.NaN, 300, 0L
+        );
+
+        LlmResponse resp = client.generate("SYS", "USR").get();
+        assertEquals(2, calls.get());
+
+        JsonObject firstGenConfig = capturedBodies.get(0).getAsJsonObject("generationConfig");
+        assertTrue(firstGenConfig.has("thinkingConfig"), "Gemini 3.5 flash should send thinkingConfig");
+        assertEquals("MINIMAL", firstGenConfig.getAsJsonObject("thinkingConfig").get("thinkingLevel").getAsString());
+        assertTrue(Double.isFinite(firstGenConfig.get("temperature").getAsDouble()), "NaN temperature must never be sent");
+
+        JsonObject retryGenConfig = capturedBodies.get(1).getAsJsonObject("generationConfig");
+        assertFalse(retryGenConfig.has("thinkingConfig"), "Fallback retry must omit thinkingConfig");
+        assertEquals("application/json", retryGenConfig.get("responseMimeType").getAsString());
+
+        assertEquals(List.of("I see you"), resp.messages());
+        assertEquals("null_scare", resp.event());
+        assertEquals(-3, resp.reputationChange());
+    }
+
+    @Test
+    void testScanModelsSkipsNullEntriesAndFollowsHttpRedirects() throws Exception {
+        server.createContext("/old/models", ex -> {
+            ex.getResponseHeaders().add("Location", baseUrl + "/new/models");
+            ex.sendResponseHeaders(302, -1);
+            ex.close();
+        });
+        server.createContext("/new/models", ex -> sendJson(ex, 200, """
+                {"data":[{"id":null},{"id":"valid-model"},{"id":123},{"id":"alpha-model"}]}
+                """));
+
+        server.createContext("/old/chat/completions", ex -> {
+            ex.getResponseHeaders().add("Location", baseUrl + "/new/chat/completions");
+            ex.sendResponseHeaders(307, -1);
+            ex.close();
+        });
+        server.createContext("/new/chat/completions", ex -> sendJson(ex, 200, """
+                {"choices":[{"message":{"content":"{\\"messages\\":[\\"I see you\\"],\\"event\\":null,\\"reputation_change\\":0}"}}]}
+                """));
+
+        HttpLlmClient openAiClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/old", "valid-model", 0.9, 300, 0L);
+        assertEquals(List.of("alpha-model", "valid-model"), openAiClient.scanModels().get());
+        LlmResponse redirectedResp = openAiClient.testConnection().get();
+        assertEquals(List.of("I see you"), redirectedResp.messages());
+
+        server.createContext("/v1beta/models", ex -> sendJson(ex, 200, """
+                {
+                  "models": [
+                    {"name": null, "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-ok", "supportedGenerationMethods": [null, "generateContent"]}
+                  ]
+                }
+                """));
+        HttpLlmClient geminiClient = new HttpLlmClient(
+                GeminiDialect.INSTANCE, "AIzaKey1234", baseUrl + "/v1beta", "gemini-ok", 0.9, 300, 0L
+        );
+        assertEquals(List.of("gemini-ok"), geminiClient.scanModels().get());
+    }
 }

@@ -73,6 +73,17 @@ public class TbsAiTests {
         assertEquals(1, resp.messages().size());
         assertEquals("Behind you.", resp.messages().get(0));
         assertEquals("behind_you", resp.event());
+
+        String singleLineFenced = "```json {\"messages\":[\"I see you\"],\"event\":\"null_scare\",\"reputation_change\":-2}```";
+        LlmResponse singleLine = LlmResponse.parse(singleLineFenced, 200, 80);
+        assertEquals(List.of("I see you"), singleLine.messages());
+        assertEquals("null_scare", singleLine.event());
+        assertEquals(-2, singleLine.reputationChange());
+
+        String truncatedJson = "{\n  \"messages\": [";
+        LlmResponse truncated = LlmResponse.parse(truncatedJson, 200, 90);
+        assertTrue(truncated.messages().isEmpty(), "Truncated JSON must never leak fragments into chat");
+        assertNull(truncated.event());
     }
 
     @Test
@@ -89,12 +100,16 @@ public class TbsAiTests {
     void testLlmResponseSanitization() {
         String raw = """
                 {
-                  "messages": ["**Look** behind _you_ §4now! 🎮"]
+                  "messages": ["**Look** behind _you_ §4now! 🎮", "~hello\\\\world §z"]
                 }
                 """;
         LlmResponse resp = LlmResponse.parse(raw, 200, 100);
-        assertEquals(1, resp.messages().size());
+        assertEquals(2, resp.messages().size());
         assertEquals("Look behind you now!", resp.messages().get(0));
+        String second = resp.messages().get(1);
+        assertFalse(second.contains("~"), "Tilde must be stripped: " + second);
+        assertFalse(second.contains("\\"), "Backslash must be stripped: " + second);
+        assertFalse(second.contains("§"), "Bare/non-standard section sign must be stripped: " + second);
     }
 
     @Test
@@ -106,6 +121,14 @@ public class TbsAiTests {
         assertEquals("http://localhost:11434/v1", OpenAiDialect.normalizeUrl("http://localhost:11434/"));
         assertEquals("https://api.openai.com/v1", OpenAiDialect.normalizeUrl(""));
         assertEquals("https://api.openai.com/v1", OpenAiDialect.normalizeUrl(null));
+        assertEquals("https://generativelanguage.googleapis.com/v1beta/openai",
+                OpenAiDialect.normalizeUrl("https://generativelanguage.googleapis.com/v1beta/openai"));
+        assertEquals("https://open.bigmodel.cn/api/paas/v4",
+                OpenAiDialect.normalizeUrl("https://open.bigmodel.cn/api/paas/v4"));
+        assertEquals("https://api.example.com/v1",
+                OpenAiDialect.normalizeUrl("https://api.example.com/v1/chat/completions"));
+        assertEquals("https://api.example.com/v2",
+                OpenAiDialect.normalizeUrl("https://api.example.com/v2"));
     }
 
     @Test
@@ -263,6 +286,8 @@ public class TbsAiTests {
         assertFalse(ProviderType.DEEPSEEK.isCustomBaseUrl());
         assertFalse(ProviderType.NVIDIA_NIM.isCustomBaseUrl());
         assertTrue(ProviderType.OPENAI_COMPATIBLE.isCustomBaseUrl());
+        assertNotEquals("llama-3.3-70b-versatile", ProviderType.GROQ.getDefaultModel());
+        assertNotEquals("meta/llama-3.3-70b-instruct", ProviderType.NVIDIA_NIM.getDefaultModel());
 
         LlmClient gemini = LlmManager.createClient(ProviderType.GEMINI, "k", "http://ignored", "", 0.9, 300);
         HttpLlmClient geminiHttp = assertInstanceOf(HttpLlmClient.class, gemini);
@@ -323,11 +348,16 @@ public class TbsAiTests {
         assertEquals(500, TbsAiConfig.clampSummaryEvery(999));
         assertEquals(5, TbsAiConfig.clampSummaryEvery(1));
 
+        assertEquals(TbsAiConfig.DEFAULT_TEMPERATURE, TbsAiConfig.clampTemperature(Double.NaN), 1e-9);
+        assertEquals(TbsAiConfig.MAX_TEMPERATURE, TbsAiConfig.clampTemperature(Double.POSITIVE_INFINITY), 1e-9);
+        assertEquals(TbsAiConfig.MIN_TEMPERATURE, TbsAiConfig.clampTemperature(Double.NEGATIVE_INFINITY), 1e-9);
+
         String unsavedKey = "AIza+Secret/Key=1234";
-        String rawErr = "GET https://example/models?key=AIza%2BSecret%2FKey%3D1234 failed for " + unsavedKey;
+        String rawErr = "GET https://example/models?key=AIza%2BSecret%2FKey%3D1234 and key=AIza%2bSecret%2fKey%3d1234 failed for " + unsavedKey;
         String sanitized = TbsAiConfig.sanitize(rawErr, unsavedKey);
         assertFalse(sanitized.contains(unsavedKey));
         assertFalse(sanitized.contains("AIza%2BSecret"));
+        assertFalse(sanitized.contains("AIza%2bSecret"));
         assertTrue(sanitized.contains("***"));
     }
 }

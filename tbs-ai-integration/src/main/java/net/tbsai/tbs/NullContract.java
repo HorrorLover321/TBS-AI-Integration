@@ -243,6 +243,8 @@ public final class NullContract {
         }
 
         String cleanedText = stripMarkdownFence(rawText.trim());
+        boolean looksLikeJson = looksLikeJsonPayload(cleanedText);
+        boolean parsedJsonObject = false;
         List<String> messages = new ArrayList<>();
         String eventId = null;
         int reputationChange = 0;
@@ -250,6 +252,7 @@ public final class NullContract {
         try {
             JsonElement element = JsonParser.parseString(cleanedText);
             if (element.isJsonObject()) {
+                parsedJsonObject = true;
                 JsonObject obj = element.getAsJsonObject();
 
                 if (obj.has("messages") && obj.get("messages").isJsonArray()) {
@@ -289,8 +292,9 @@ public final class NullContract {
             reputationChange = 0;
         }
 
-        // If JSON parsing yielded no messages, fall back to plain text lines
-        if (messages.isEmpty()) {
+        // Fall back to plain text lines only when the payload is genuinely non-JSON prose.
+        // Never leak truncated or malformed JSON fragments into chat.
+        if (messages.isEmpty() && !parsedJsonObject && !looksLikeJson) {
             String[] lines = rawText.split("\r?\n");
             for (String line : lines) {
                 String cl = cleanLine(line);
@@ -303,6 +307,9 @@ public final class NullContract {
             }
             eventId = null;
             reputationChange = 0;
+        } else if (messages.isEmpty()) {
+            eventId = null;
+            reputationChange = 0;
         }
 
         if (messages.size() > MAX_REPLY_LINES) {
@@ -312,14 +319,29 @@ public final class NullContract {
         return new LlmResponse(Collections.unmodifiableList(messages), eventId, reputationChange, statusCode, latencyMs, rawText);
     }
 
+    private static boolean looksLikeJsonPayload(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        char first = text.charAt(0);
+        return first == '{' || first == '[';
+    }
+
     private static String stripMarkdownFence(String text) {
         if (!text.startsWith("```")) {
             return text;
         }
-        String result = text;
+        String result = text.substring(3);
         int firstNewline = result.indexOf('\n');
         if (firstNewline != -1) {
-            result = result.substring(firstNewline + 1);
+            String firstLine = result.substring(0, firstNewline).trim();
+            if (firstLine.isEmpty() || firstLine.matches("[A-Za-z0-9_+.-]+")) {
+                result = result.substring(firstNewline + 1);
+            } else {
+                result = stripLeadingLanguageTag(result);
+            }
+        } else {
+            result = stripLeadingLanguageTag(result);
         }
         int lastFences = result.lastIndexOf("```");
         if (lastFences != -1) {
@@ -328,12 +350,25 @@ public final class NullContract {
         return result.trim();
     }
 
+    private static String stripLeadingLanguageTag(String text) {
+        String trimmed = text.trim();
+        int idx = 0;
+        while (idx < trimmed.length() && (Character.isLetterOrDigit(trimmed.charAt(idx))
+                || trimmed.charAt(idx) == '_' || trimmed.charAt(idx) == '-' || trimmed.charAt(idx) == '+')) {
+            idx++;
+        }
+        if (idx > 0 && idx < trimmed.length() && Character.isWhitespace(trimmed.charAt(idx))) {
+            return trimmed.substring(idx).trim();
+        }
+        return trimmed;
+    }
+
     private static String cleanLine(String line) {
         if (line == null) {
             return "";
         }
-        line = line.replaceAll("[`*_#\"><]", "");
         line = line.replaceAll("§[0-9a-fk-orA-FK-OR]", "");
+        line = line.replaceAll("[`*_#\"><~\\\\§]", "");
         line = line.replaceAll("[\\p{So}\\p{Cn}]", "");
         line = line.replaceAll("\\s+", " ").trim();
         if (line.length() > MAX_LINE_LENGTH) {

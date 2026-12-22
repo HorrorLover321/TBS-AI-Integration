@@ -28,7 +28,28 @@ public interface ProviderDialect {
             Duration timeout
     );
 
+    default HttpRequest buildGenerateRequest(
+            String baseUrl,
+            String apiKey,
+            String model,
+            double temperature,
+            int maxTokens,
+            String systemPrompt,
+            String userPrompt,
+            boolean allowStructuredOutput,
+            boolean allowThinkingConfig,
+            Duration timeout
+    ) {
+        return buildGenerateRequest(
+                baseUrl, apiKey, model, temperature, maxTokens, systemPrompt, userPrompt, allowStructuredOutput, timeout
+        );
+    }
+
     boolean shouldRetryWithoutStructuredOutput(int statusCode, String responseBody);
+
+    default boolean shouldRetryWithoutThinkingConfig(int statusCode, String responseBody) {
+        return false;
+    }
 
     HttpRequest buildSummarizeRequest(
             String baseUrl,
@@ -39,6 +60,19 @@ public interface ProviderDialect {
             String summaryPrompt,
             Duration timeout
     );
+
+    default HttpRequest buildSummarizeRequest(
+            String baseUrl,
+            String apiKey,
+            String model,
+            double temperature,
+            int maxTokens,
+            String summaryPrompt,
+            boolean allowThinkingConfig,
+            Duration timeout
+    ) {
+        return buildSummarizeRequest(baseUrl, apiKey, model, temperature, maxTokens, summaryPrompt, timeout);
+    }
 
     HttpRequest buildScanModelsRequest(String baseUrl, String apiKey, Duration timeout);
 

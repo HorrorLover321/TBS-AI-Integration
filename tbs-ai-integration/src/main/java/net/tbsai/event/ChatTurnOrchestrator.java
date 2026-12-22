@@ -33,10 +33,14 @@ public final class ChatTurnOrchestrator {
     public record PendingMessage(String text, long sentAtMs) {
     }
 
+    private record QueuedTurn(String text, long gameTime, long sentAtMs) {
+    }
+
     public static final int MIN_REPLY_DELAY_MS = 4000;
     public static final int MAX_REPLY_DELAY_MS = 8000;
     public static final int LINE_SPACING_TICKS = 24;
     public static final int EVENT_AFTER_LAST_LINE_TICKS = 20;
+    private static final int MAX_SUPERSEDED_PER_PLAYER = 40;
 
     private static final class ScheduledTask {
         final UUID playerId;
@@ -57,7 +61,8 @@ public final class ChatTurnOrchestrator {
     private final Random random;
 
     private final Set<UUID> inFlightPlayers = ConcurrentHashMap.newKeySet();
-    private final Map<UUID, PendingMessage> pendingMessages = new ConcurrentHashMap<>();
+    private final Map<UUID, QueuedTurn> pendingMessages = new ConcurrentHashMap<>();
+    private final Map<UUID, List<QueuedTurn>> supersededMessages = new ConcurrentHashMap<>();
     private final Set<UUID> inFlightSummaries = ConcurrentHashMap.newKeySet();
     private final List<ScheduledTask> scheduledTasks = new ArrayList<>();
     private long currentTick = 0L;
@@ -95,13 +100,13 @@ public final class ChatTurnOrchestrator {
 
         OrchestratorSettings settings = settingsSupplier.get();
         long sentAtMs = clockMs.getAsLong();
-
-        // Always record player speech in dialogue history so Null retains conversational context
         TbsAiMemoryData memoryData = world.getMemory(playerId);
-        memoryData.addEntry("player", trimmed, gameTime, false);
 
         // Native TBS chat responses take priority without advancing the AI reputation message gate
         if (settings.respectNativeResponses() && world.hasNativeChatResponse(playerId, trimmed)) {
+            if (settings.memoryEnabled()) {
+                memoryData.addEntry("player", trimmed, gameTime, false);
+            }
             if (settings.debugLogging()) {
                 TbsAiMod.LOGGER.debug("TBS native response matched for message '{}'. Bypassing LLM.", trimmed);
             }
@@ -112,17 +117,27 @@ public final class ChatTurnOrchestrator {
 
         // At most 1 in-flight LLM turn per player; keep only the latest queued message
         if (!inFlightPlayers.add(playerId)) {
-            pendingMessages.put(playerId, new PendingMessage(trimmed, sentAtMs));
+            QueuedTurn previousPending = pendingMessages.put(playerId, new QueuedTurn(trimmed, gameTime, sentAtMs));
+            if (previousPending != null && settings.memoryEnabled()) {
+                supersededMessages.compute(playerId, (id, list) -> {
+                    List<QueuedTurn> target = list != null ? list : new ArrayList<>();
+                    target.add(previousPending);
+                    while (target.size() > MAX_SUPERSEDED_PER_PLAYER) {
+                        target.remove(0);
+                    }
+                    return target;
+                });
+            }
             if (settings.debugLogging()) {
                 TbsAiMod.LOGGER.debug("Request in-flight for {}. Queued pending message.", playerId);
             }
             return;
         }
 
-        processChatRequest(playerId, trimmed, sentAtMs);
+        processChatRequest(playerId, trimmed, gameTime, sentAtMs);
     }
 
-    private void processChatRequest(UUID playerId, String message, long sentAtMs) {
+    private void processChatRequest(UUID playerId, String message, long messageGameTime, long sentAtMs) {
         OrchestratorSettings settings = settingsSupplier.get();
         TbsAiMemoryData memoryData = world.getMemory(playerId);
         PlayerWorldSnapshot snapshot = world.captureWorldSnapshot(playerId);
@@ -132,7 +147,7 @@ public final class ChatTurnOrchestrator {
         }
 
         int delayMs = sampleReplyDelayMs(random);
-        String userPrompt = buildUserPrompt(snapshot, message, memoryData);
+        String userPrompt = buildUserPrompt(snapshot, message, memoryData, settings.memoryEnabled());
         String systemPrompt = NullContract.buildSystemPrompt(settings.systemPromptOverride());
 
         try {
@@ -140,27 +155,38 @@ public final class ChatTurnOrchestrator {
                     .whenComplete((response, throwable) -> world.executeOnServerThread(() -> {
                         try {
                             if (throwable != null) {
-                                handleFailure(playerId, snapshot.playerName(), throwable);
+                                handleFailure(playerId, snapshot.playerName(), message, messageGameTime, memoryData, throwable);
                             } else if (response != null) {
                                 int baseTicks = computeRemainingTicks(sentAtMs, delayMs, clockMs.getAsLong());
-                                handleSuccess(playerId, snapshot.playerName(), response, memoryData, baseTicks);
+                                handleSuccess(playerId, snapshot.playerName(), message, messageGameTime, response, memoryData, baseTicks);
                             }
                         } finally {
                             finishTurnAndDrainPending(playerId);
                         }
                     }));
         } catch (Throwable syncFailure) {
-            handleFailure(playerId, snapshot.playerName(), syncFailure);
+            handleFailure(playerId, snapshot.playerName(), message, messageGameTime, memoryData, syncFailure);
             finishTurnAndDrainPending(playerId);
         }
     }
 
     private void finishTurnAndDrainPending(UUID playerId) {
+        List<QueuedTurn> superseded = supersededMessages.remove(playerId);
+        if (superseded != null && !superseded.isEmpty() && world.isPlayerActive(playerId)) {
+            OrchestratorSettings settings = settingsSupplier.get();
+            if (settings.memoryEnabled()) {
+                TbsAiMemoryData memoryData = world.getMemory(playerId);
+                for (QueuedTurn skipped : superseded) {
+                    memoryData.addEntry("player", skipped.text(), skipped.gameTime(), false);
+                }
+            }
+        }
+
         inFlightPlayers.remove(playerId);
-        PendingMessage nextMsg = pendingMessages.remove(playerId);
+        QueuedTurn nextMsg = pendingMessages.remove(playerId);
         if (nextMsg != null && world.isPlayerActive(playerId)) {
             if (inFlightPlayers.add(playerId)) {
-                processChatRequest(playerId, nextMsg.text(), nextMsg.sentAtMs());
+                processChatRequest(playerId, nextMsg.text(), nextMsg.gameTime(), nextMsg.sentAtMs());
             }
         }
     }
@@ -168,6 +194,8 @@ public final class ChatTurnOrchestrator {
     private void handleSuccess(
             UUID playerId,
             String playerName,
+            String playerMessage,
+            long playerMessageGameTime,
             LlmResponse response,
             TbsAiMemoryData memoryData,
             int baseTicks
@@ -181,8 +209,12 @@ public final class ChatTurnOrchestrator {
 
         List<String> rawMessages = response.messages();
         int lineCount = Math.min(rawMessages.size(), NullContract.MAX_REPLY_LINES);
-        for (int i = 0; i < lineCount; i++) {
-            memoryData.addEntry("null", rawMessages.get(i), gameTime, false);
+
+        if (settings.memoryEnabled()) {
+            memoryData.addEntry("player", playerMessage, playerMessageGameTime, false);
+            for (int i = 0; i < lineCount; i++) {
+                memoryData.addEntry("null", rawMessages.get(i), gameTime, false);
+            }
         }
 
         // Trigger rolling summary with per-player in-flight guard
@@ -242,9 +274,20 @@ public final class ChatTurnOrchestrator {
         }
     }
 
-    private void handleFailure(UUID playerId, String playerName, Throwable throwable) {
+    private void handleFailure(
+            UUID playerId,
+            String playerName,
+            String playerMessage,
+            long playerMessageGameTime,
+            TbsAiMemoryData memoryData,
+            Throwable throwable
+    ) {
         String sanitizedError = TbsAiConfig.sanitize(throwable.getMessage());
         TbsAiMod.LOGGER.error("LLM request failed for player {}: {}", playerName, sanitizedError);
+
+        if (world.isPlayerActive(playerId) && settingsSupplier.get().memoryEnabled()) {
+            memoryData.addEntry("player", playerMessage, playerMessageGameTime, false);
+        }
 
         if (random.nextInt(100) < 10 && world.isPlayerActive(playerId)) {
             world.sendNullChatLine(playerId, NullContract.randomFallbackPhrase(random));
@@ -252,7 +295,9 @@ public final class ChatTurnOrchestrator {
     }
 
     private void triggerSummary(UUID playerId, TbsAiMemoryData memoryData, OrchestratorSettings settings) {
-        List<MemoryEntry> entries = memoryData.getRecentEntries(settings.summaryEvery());
+        int entriesToSummarize = memoryData.getEntriesSinceLastSummary();
+        int fetchCount = Math.max(settings.summaryEvery(), entriesToSummarize);
+        List<MemoryEntry> entries = memoryData.getRecentEntries(fetchCount);
         String prompt = buildSummaryPrompt(memoryData.getSummary(), entries);
 
         try {
@@ -265,7 +310,7 @@ public final class ChatTurnOrchestrator {
                                 // Never underflow below 0 when summaryEvery < 10 (e.g. minimum 5)
                                 memoryData.setEntriesSinceLastSummary(Math.max(0, settings.summaryEvery() - 10));
                             } else if (summary != null && !summary.isBlank()) {
-                                memoryData.setSummary(summary.trim());
+                                memoryData.setSummary(summary.trim(), entriesToSummarize);
                                 if (settings.debugLogging()) {
                                     TbsAiMod.LOGGER.debug("Updated rolling summary for player UUID {}", playerId);
                                 }
@@ -374,6 +419,7 @@ public final class ChatTurnOrchestrator {
         }
         inFlightPlayers.remove(playerId);
         pendingMessages.remove(playerId);
+        supersededMessages.remove(playerId);
         inFlightSummaries.remove(playerId);
         synchronized (scheduledTasks) {
             scheduledTasks.removeIf(task -> playerId.equals(task.playerId));
@@ -383,6 +429,7 @@ public final class ChatTurnOrchestrator {
     public void onServerStopping() {
         inFlightPlayers.clear();
         pendingMessages.clear();
+        supersededMessages.clear();
         inFlightSummaries.clear();
         synchronized (scheduledTasks) {
             scheduledTasks.clear();
@@ -405,8 +452,9 @@ public final class ChatTurnOrchestrator {
         if (lastChange < 0L) {
             return true;
         }
-        long elapsedTicks = currentGameTime - lastChange;
-        return elapsedTicks >= NullContract.REPUTATION_COOLDOWN_TICKS
+        boolean cooldownMet = currentGameTime < lastChange
+                || (currentGameTime - lastChange) >= NullContract.REPUTATION_COOLDOWN_TICKS;
+        return cooldownMet
                 && memoryData.getMessagesSinceRepChange() >= NullContract.REPUTATION_MIN_MESSAGES;
     }
 
@@ -419,11 +467,19 @@ public final class ChatTurnOrchestrator {
         if (lastTime >= 0L && currentGameTime >= lastTime && (currentGameTime - lastTime) < cooldownTicks) {
             return false;
         }
-        long oneHourAgo = currentGameTime - TbsAiMemoryData.ROLLING_HOUR_TICKS;
-        return memoryData.countEventsSince(oneHourAgo) < settings.maxEventsPerHour();
+        return memoryData.countEventsInRollingHour(currentGameTime) < settings.maxEventsPerHour();
     }
 
     public static String buildUserPrompt(PlayerWorldSnapshot snapshot, String currentMessage, TbsAiMemoryData memoryData) {
+        return buildUserPrompt(snapshot, currentMessage, memoryData, true);
+    }
+
+    public static String buildUserPrompt(
+            PlayerWorldSnapshot snapshot,
+            String currentMessage,
+            TbsAiMemoryData memoryData,
+            boolean includeMemory
+    ) {
         StringBuilder sb = new StringBuilder();
 
         JsonObject worldState = new JsonObject();
@@ -461,18 +517,20 @@ public final class ChatTurnOrchestrator {
 
         sb.append("CURRENT WORLD STATE:\n").append(worldState).append("\n\n");
 
-        String summary = memoryData.getSummary();
-        if (summary != null && !summary.isBlank()) {
-            sb.append("PREVIOUS ENCOUNTERS SUMMARY:\n").append(summary.trim()).append("\n\n");
-        }
-
-        List<MemoryEntry> recent = memoryData.getRecentEntries(40);
-        if (!recent.isEmpty()) {
-            sb.append("RECENT DIALOGUE HISTORY:\n");
-            for (MemoryEntry entry : recent) {
-                sb.append(entry.role()).append(": ").append(entry.text()).append("\n");
+        if (includeMemory) {
+            String summary = memoryData.getSummary();
+            if (summary != null && !summary.isBlank()) {
+                sb.append("PREVIOUS ENCOUNTERS SUMMARY:\n").append(summary.trim()).append("\n\n");
             }
-            sb.append("\n");
+
+            List<MemoryEntry> recent = memoryData.getRecentEntries(40);
+            if (!recent.isEmpty()) {
+                sb.append("RECENT DIALOGUE HISTORY:\n");
+                for (MemoryEntry entry : recent) {
+                    sb.append(entry.role()).append(": ").append(entry.text()).append("\n");
+                }
+                sb.append("\n");
+            }
         }
 
         sb.append("CURRENT PLAYER MESSAGE:\nplayer: ").append(currentMessage);

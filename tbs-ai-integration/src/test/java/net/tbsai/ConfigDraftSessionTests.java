@@ -178,4 +178,56 @@ public class ConfigDraftSessionTests {
         assertFalse(probe.errorMessage().contains("sk-unsaved-secret-999"), "Unsaved API key must be redacted");
         assertTrue(probe.errorMessage().contains("***"));
     }
+
+    @Test
+    void testNonFiniteTemperatureRejectedAndScanKeyChangeStartsFreshRequest() throws Exception {
+        ConfigValues saved = ConfigValues.defaults();
+        ModelScanCache cache = new ModelScanCache();
+        AtomicInteger scanCalls = new AtomicInteger();
+        CompletableFuture<List<String>> badKeyFuture = new CompletableFuture<>();
+        CompletableFuture<List<String>> goodKeyFuture = new CompletableFuture<>();
+
+        ConfigDraftSession session = new ConfigDraftSession(
+                new ConfigValues(
+                        ProviderType.GROQ, "BAD-KEY-1111", ProviderType.GROQ.getDefaultBaseUrl(),
+                        ProviderType.GROQ.getDefaultModel(),
+                        0.9, 300, true, 25, 4, 20, 30, true, true, 50, ""
+                ),
+                (provider, key, url, model, temp, tokens) -> {
+                    assertTrue(Double.isFinite(temp), "Temperature passed to client must always be finite");
+                    int callNum = scanCalls.incrementAndGet();
+                    return stubClient(
+                            CompletableFuture.completedFuture(LlmResponse.empty(200, 10)),
+                            callNum == 1 ? badKeyFuture : goodKeyFuture
+                    );
+                },
+                cache
+        );
+
+        // NaN / Infinity must never be committed or sent to testConnection
+        session.setTextValue(ResettableField.TEMPERATURE, "NaN");
+        assertEquals(saved.temperature(), session.buildCommittedValues(saved).temperature(), 1e-9);
+        assertTrue(session.testConnection().get().success());
+
+        session.setTextValue(ResettableField.TEMPERATURE, "Infinity");
+        assertEquals(saved.temperature(), session.buildCommittedValues(saved).temperature(), 1e-9);
+
+        // Start scan with bad key, immediately fix key and scan again -> must launch a new scan, not join old one
+        scanCalls.set(0);
+        CompletableFuture<ScanResult> first = session.scanModels();
+        session.setApiKey("GOOD-KEY-2222");
+        CompletableFuture<ScanResult> second = session.scanModels();
+
+        assertEquals(2, scanCalls.get(), "Changing API key must not join stale in-flight scan");
+
+        badKeyFuture.completeExceptionally(new RuntimeException("HTTP 401 Invalid key BAD-KEY-1111"));
+        goodKeyFuture.complete(List.of("openai/gpt-oss-120b"));
+
+        ScanResult r1 = first.get();
+        ScanResult r2 = second.get();
+        assertFalse(r1.success());
+        assertFalse(r1.errorMessage().contains("BAD-KEY-1111"), "Originating bad key must be redacted: " + r1.errorMessage());
+        assertTrue(r2.success());
+        assertEquals(List.of("openai/gpt-oss-120b"), r2.models());
+    }
 }

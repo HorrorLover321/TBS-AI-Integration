@@ -4,6 +4,8 @@ import net.neoforged.neoforge.common.ModConfigSpec;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class TbsAiConfig {
     // Single source of truth for defaults and clamping bounds
@@ -147,6 +149,9 @@ public final class TbsAiConfig {
     }
 
     public static double clampTemperature(double value) {
+        if (Double.isNaN(value)) {
+            return DEFAULT_TEMPERATURE;
+        }
         return Math.max(MIN_TEMPERATURE, Math.min(MAX_TEMPERATURE, value));
     }
 
@@ -217,8 +222,25 @@ public final class TbsAiConfig {
         String result = text.replace(trimmed, "***");
         String encoded = URLEncoder.encode(trimmed, StandardCharsets.UTF_8);
         if (!encoded.equals(trimmed)) {
-            result = result.replace(encoded, "***");
+            Pattern encodedPattern = buildPercentEncodedPattern(encoded);
+            result = encodedPattern.matcher(result).replaceAll(Matcher.quoteReplacement("***"));
         }
         return result;
+    }
+
+    private static Pattern buildPercentEncodedPattern(String encoded) {
+        StringBuilder regex = new StringBuilder(encoded.length() * 2);
+        for (int i = 0; i < encoded.length(); i++) {
+            char c = encoded.charAt(i);
+            if (c == '%' && i + 2 < encoded.length()) {
+                regex.append("(?i:").append(Pattern.quote(encoded.substring(i, i + 3))).append(')');
+                i += 2;
+            } else if (c == '+') {
+                regex.append("(?:\\+|(?i:%20))");
+            } else {
+                regex.append(Pattern.quote(String.valueOf(c)));
+            }
+        }
+        return Pattern.compile(regex.toString());
     }
 }
