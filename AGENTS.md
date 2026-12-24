@@ -3,8 +3,8 @@
 ## Repository & Toolchain
 
 - **Layout:** Git root is the repo root; the Gradle project is `tbs-ai-integration/`. Run every `./gradlew` command from there.
-- **Java 21:** System `/usr/bin/java` is Java 25, so `gradle.properties` pins `org.gradle.java.home=/opt/jdk-21`. Use `java21` (or `/opt/jdk-21/bin/*`) for standalone `java`/`javac`/`javap`.
-- **TBS dependency:** `thebrokenscript.jar` (~300 MB) lives in the repo root and is git-ignored; `build.gradle` compiles against `../thebrokenscript.jar` and `libs/brokencore.jar` (extracted from it).
+- **Java 21:** On local desktop, system `/usr/bin/java` is Java 25 so `gradle.properties` pins `org.gradle.java.home=/opt/jdk-21` (use `java21` or `/opt/jdk-21/bin/*` for standalone tools). In the cloud devbox VM, `/opt/jdk-21` does not exist and OpenJDK 21 lives at `/usr/lib/jvm/java-21-openjdk-amd64` — pass `-Dorg.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64` to `./gradlew` instead of editing `gradle.properties`.
+- **TBS dependency:** `thebrokenscript.jar` (~298 MB, `2.0.5-hotfix+mc1.21.1-build.3850`) lives in the repo root and is git-ignored; `build.gradle` compiles against `../thebrokenscript.jar` and `libs/brokencore.jar` (extracted from it). In a fresh cloud VM, fetch it via `gdrive readonly download 1vgFRBnKDPclcV6fN_KJpVEi790xOwHks --out thebrokenscript.jar`.
 
 ## Developer Commands
 
@@ -50,11 +50,19 @@ cp ../thebrokenscript.jar run/mods/ && ./gradlew runClient
 
 ## Live GUI Testing (`runClient`)
 
-- The window is Xwayland on `DISPLAY=:0`, fullscreen 1920×1080 at (0,0). TBS rewrites the title to `err.<o>`; find it by class: `xdotool search --class Minecraft`.
-- Check `run/options.txt` before clicking: with `guiScale:2`, Screen space is 960×540, so double widget coordinates for `xdotool`.
-- Activate the window first (`xdotool windowactivate <id>` or Alt+Tab), or clicks land in overlapping windows.
-- Screenshots: `spectacle -b -o /tmp/<name>.png`; `import -window` can return stale frames after actions.
-- The active keyboard layout here is Russian, so `xdotool type` emits Cyrillic. For Latin text use `wl-copy` + `xdotool key ctrl+v`.
+- TBS rewrites the window title to `err.<o>` in both environments; find the window by class: `xdotool search --class Minecraft`.
+- **Local desktop (`DISPLAY=:0`, Xwayland):**
+  - Fullscreen 1920×1080 at `(0,0)`. Check `run/options.txt` before clicking: with `guiScale:2`, Screen space is 960×540, so double widget coordinates for `xdotool`.
+  - Activate the window first (`xdotool windowactivate <id>` or Alt+Tab), or clicks land in overlapping windows.
+  - Screenshots: `spectacle -b -o /tmp/<name>.png`; `import -window` can return stale frames after actions.
+  - The active keyboard layout is Russian, so `xdotool type` emits Cyrillic. For Latin text use `wl-copy` + `xdotool key ctrl+v`.
+- **Cloud devbox (`DISPLAY=:99`, `Xvfb` + Mesa `llvmpipe`):**
+  - `Xvfb :99` (`1280×1024×24`, `GLX`) and Mesa software OpenGL 4.5 (`llvmpipe`) are preinstalled; no GPU or audio device is present (ALSA warnings in logs are harmless).
+  - Launch as a background daemon: `DISPLAY=:99 ./gradlew -Dorg.gradle.java.home=/usr/lib/jvm/java-21-openjdk-amd64 runClient > /tmp/mc_client.log 2>&1` (after `cp ../thebrokenscript.jar run/mods/`).
+  - Without a window manager, the window opens centered at `854×480` `(213, 272)`. Resize to full virtual display via `DISPLAY=:99 xdotool windowmove --sync $WIN 0 0 && DISPLAY=:99 xdotool windowsize --sync $WIN 1280 1024`. Set `guiScale:2` in `run/options.txt` (or Video Settings) so `guiScale:0` (Auto) does not choose `4` and cramp `TbsAiConfigScreen`; at `1280×1024` with `guiScale:2`, Screen space is 640×512 (double widget coords for `xdotool`).
+  - First launch shows Accessibility onboarding, 3 TBS notices (Photosensitivity, Content Warning, Mark101), and Hardware Performance Notice (`llvmpipe` — toggle `Settings will be: Disabled` to set `fancyRendering=false`). World creation also prompts the vanilla Experimental Settings dialog due to `mod/thebrokenscript:nostalgia_gen`; Superflat loads in ~10s and `/tbsai` commands work in-world.
+  - Screenshots: install `scrot` and `x11-utils` (`sudo apt-get install -y scrot x11-utils`) and capture with `DISPLAY=:99 scrot -o /tmp/<name>.png`.
+  - Keyboard layout is `us`, so `DISPLAY=:99 xdotool type` emits Latin directly. Avoid `xdotool mousemove --sync` when the pointer may already be at the target coordinates (it stalls waiting for motion); use plain `xdotool mousemove X Y click 1`.
 
 ## Agent Workflow & Token Hygiene
 
