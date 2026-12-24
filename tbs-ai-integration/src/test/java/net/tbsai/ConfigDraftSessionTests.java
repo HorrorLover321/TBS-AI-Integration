@@ -230,4 +230,53 @@ public class ConfigDraftSessionTests {
         assertTrue(r2.success());
         assertEquals(List.of("openai/gpt-oss-120b"), r2.models());
     }
+
+    @Test
+    void testFormatErrorForDisplayExtractsJsonAndStripsControlCharacters() {
+        ConfigDraftSession session = new ConfigDraftSession(
+                new ConfigValues(
+                        ProviderType.CHATGPT, "sk-secret-abc123", ProviderType.CHATGPT.getDefaultBaseUrl(),
+                        ProviderType.CHATGPT.getDefaultModel(),
+                        0.9, 300, true, 25, 4, 20, 30, true, true, 50, ""
+                ),
+                (p, k, u, m, t, tok) -> stubClient(null, null),
+                new ModelScanCache()
+        );
+
+        String openAiError = "OpenAI-compatible models HTTP 401: {\n"
+                + "  \"error\": {\n"
+                + "    \"message\": \"Missing bearer authentication in header\",\n"
+                + "    \"type\": \"invalid_request_error\",\n"
+                + "    \"param\": null,\n"
+                + "    \"code\": null\n"
+                + "  }\n"
+                + "}";
+        assertEquals(
+                "OpenAI-compatible models HTTP 401: Missing bearer authentication in header",
+                session.sanitizeError(openAiError)
+        );
+
+        String geminiWithSecret = "Gemini HTTP 400: {\n  \"error\": {\n    \"message\": \"Bad key sk-secret-abc123\\nline2\"\n  }\n}";
+        String formattedGemini = session.sanitizeError(geminiWithSecret);
+        assertEquals("Gemini HTTP 400: Bad key *** line2", formattedGemini);
+        assertFalse(formattedGemini.contains("sk-secret-abc123"));
+        assertFalse(formattedGemini.contains("\n"));
+
+        assertEquals(
+                "OpenAI-compatible HTTP 404: model 'foo' not found",
+                ConfigDraftSession.formatErrorForDisplay("OpenAI-compatible HTTP 404: {\"error\":\"model 'foo' not found\"}")
+        );
+        assertEquals(
+                "HTTP 422: invalid payload",
+                ConfigDraftSession.formatErrorForDisplay("HTTP 422: {\"detail\":\"invalid payload\"}")
+        );
+        assertEquals(
+                "HTTP 502: <html> <body>Bad Gateway</body> </html>",
+                ConfigDraftSession.formatErrorForDisplay("HTTP 502: <html>\r\n\t<body>Bad\u0007 Gateway</body>\n</html>")
+        );
+        assertEquals(
+                "HTTP 500: {not valid json",
+                ConfigDraftSession.formatErrorForDisplay("HTTP 500: {not\nvalid\tjson")
+        );
+    }
 }

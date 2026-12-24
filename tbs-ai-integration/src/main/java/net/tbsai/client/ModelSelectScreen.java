@@ -127,9 +127,9 @@ public class ModelSelectScreen extends Screen {
                     this.width / 2, this.height / 2 - 10, 0xFFAA00);
         }
 
-        if (!statusMessage.isEmpty()) {
-            graphics.drawCenteredString(this.font, Component.literal(statusMessage), this.width / 2, this.height - 45, statusColor);
-        }
+        TbsAiConfigScreen.renderStatusLine(
+                graphics, this.font, statusMessage, this.width, this.height - 45, statusColor, mouseX, mouseY
+        );
     }
 
     @Override

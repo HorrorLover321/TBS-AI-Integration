@@ -56,7 +56,7 @@ public class TbsAiConfigScreen extends Screen {
         resettableRefreshers.clear();
 
         int listWidth = this.width;
-        int listHeight = this.height - 70;
+        int listHeight = this.height - 84;
         int listY = 32;
 
         int contentWidth = Math.min(460, Math.max(360, this.width - 28));
@@ -359,8 +359,44 @@ public class TbsAiConfigScreen extends Screen {
         list.render(graphics, mouseX, mouseY, partialTick);
         graphics.drawCenteredString(this.font, this.title, this.width / 2, 10, 0xFFFFFF);
 
-        if (!statusMessage.isEmpty()) {
-            graphics.drawCenteredString(this.font, Component.literal(statusMessage), this.width / 2, this.height - 45, statusColor);
+        renderStatusLine(graphics, this.font, statusMessage, this.width, this.height - 44, statusColor, mouseX, mouseY);
+    }
+
+    static void renderStatusLine(
+            GuiGraphics graphics,
+            Font font,
+            String message,
+            int screenWidth,
+            int y,
+            int color,
+            int mouseX,
+            int mouseY
+    ) {
+        if (message == null || message.isEmpty()) {
+            return;
+        }
+        String singleLine = ConfigDraftSession.normalizeSingleLine(message);
+        if (singleLine.isEmpty()) {
+            return;
+        }
+        int maxWidth = Math.max(40, screenWidth - 20);
+        String display = singleLine;
+        boolean truncated = false;
+        if (font.width(display) > maxWidth) {
+            String ellipsis = "...";
+            int available = Math.max(0, maxWidth - font.width(ellipsis));
+            display = font.plainSubstrByWidth(display, available) + ellipsis;
+            truncated = true;
+        }
+        int drawnWidth = font.width(display);
+        int left = (screenWidth - drawnWidth) / 2;
+        graphics.drawString(font, Component.literal(display), left, y, color);
+
+        if (truncated
+                && mouseX >= left && mouseX <= left + drawnWidth
+                && mouseY >= y - 2 && mouseY <= y + font.lineHeight + 2) {
+            int tooltipWidth = Math.max(120, screenWidth - 40);
+            graphics.renderTooltip(font, font.split(Component.literal(singleLine), tooltipWidth), mouseX, mouseY);
         }
     }
 

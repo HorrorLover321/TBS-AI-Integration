@@ -1,5 +1,8 @@
 package net.tbsai.client;
 
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import net.tbsai.config.ProviderType;
 import net.tbsai.config.TbsAiConfig;
 import net.tbsai.llm.LlmClient;
@@ -481,13 +484,122 @@ public final class ConfigDraftSession {
     }
 
     public String sanitizeError(String rawMessage, String... additionalSecrets) {
+        String redacted;
         if (additionalSecrets == null || additionalSecrets.length == 0) {
-            return TbsAiConfig.sanitize(rawMessage, apiKey);
+            redacted = TbsAiConfig.sanitize(rawMessage, apiKey);
+        } else {
+            String[] allSecrets = new String[additionalSecrets.length + 1];
+            allSecrets[0] = apiKey;
+            System.arraycopy(additionalSecrets, 0, allSecrets, 1, additionalSecrets.length);
+            redacted = TbsAiConfig.sanitize(rawMessage, allSecrets);
         }
-        String[] allSecrets = new String[additionalSecrets.length + 1];
-        allSecrets[0] = apiKey;
-        System.arraycopy(additionalSecrets, 0, allSecrets, 1, additionalSecrets.length);
-        return TbsAiConfig.sanitize(rawMessage, allSecrets);
+        return formatErrorForDisplay(redacted);
+    }
+
+    /**
+     * Converts raw HTTP/JSON exception messages into a concise single-line string safe for
+     * Minecraft's font renderer (no raw LF/CR/TAB glyphs or verbose JSON envelopes).
+     */
+    public static String formatErrorForDisplay(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String extracted = extractJsonErrorDetail(text);
+        return normalizeSingleLine(extracted);
+    }
+
+    /**
+     * Replaces ASCII control characters (including CR/LF/TAB) with spaces and collapses
+     * runs of whitespace so Minecraft does not render missing-glyph boxes like [LF].
+     */
+    public static String normalizeSingleLine(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder(text.length());
+        boolean prevSpace = true;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            boolean isSpace = c < 0x20 || c == 0x7F || Character.isWhitespace(c);
+            if (isSpace) {
+                if (!prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+            } else {
+                sb.append(c);
+                prevSpace = false;
+            }
+        }
+        int len = sb.length();
+        if (len > 0 && sb.charAt(len - 1) == ' ') {
+            sb.setLength(len - 1);
+        }
+        return sb.toString();
+    }
+
+    private static String extractJsonErrorDetail(String text) {
+        int braceIdx = text.indexOf('{');
+        if (braceIdx < 0) {
+            return text;
+        }
+        String jsonCandidate = text.substring(braceIdx).trim();
+        try {
+            JsonElement parsed = JsonParser.parseString(jsonCandidate);
+            if (!parsed.isJsonObject()) {
+                return text;
+            }
+            String detail = readErrorMessageFromJson(parsed.getAsJsonObject());
+            if (detail == null || detail.isBlank()) {
+                return text;
+            }
+            String prefix = text.substring(0, braceIdx).trim();
+            return prefix.isEmpty() ? detail : prefix + " " + detail;
+        } catch (RuntimeException ignored) {
+            return text;
+        }
+    }
+
+    private static String readErrorMessageFromJson(JsonObject root) {
+        JsonElement errorEl = root.get("error");
+        if (errorEl != null) {
+            if (errorEl.isJsonObject()) {
+                JsonObject errObj = errorEl.getAsJsonObject();
+                String nested = readStringField(errObj, "message");
+                if (nested != null) {
+                    return nested;
+                }
+                nested = readStringField(errObj, "detail");
+                if (nested != null) {
+                    return nested;
+                }
+                nested = readStringField(errObj, "status");
+                if (nested != null) {
+                    return nested;
+                }
+            } else if (errorEl.isJsonPrimitive() && errorEl.getAsJsonPrimitive().isString()) {
+                String value = errorEl.getAsString();
+                if (!value.isBlank()) {
+                    return value;
+                }
+            }
+        }
+        String msg = readStringField(root, "message");
+        if (msg != null) {
+            return msg;
+        }
+        return readStringField(root, "detail");
+    }
+
+    private static String readStringField(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        if (el != null && el.isJsonPrimitive() && el.getAsJsonPrimitive().isString()) {
+            String value = el.getAsString();
+            if (!value.isBlank()) {
+                return value;
+            }
+        }
+        return null;
     }
 
     public CompletableFuture<ProbeResult> testConnection() {
