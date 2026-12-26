@@ -54,7 +54,6 @@ public final class GeminiDialect implements ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String systemPrompt,
             String userPrompt,
@@ -62,7 +61,7 @@ public final class GeminiDialect implements ProviderDialect {
             Duration timeout
     ) {
         return buildGenerateRequest(
-                baseUrl, apiKey, model, temperature, maxTokens, systemPrompt, userPrompt, allowStructuredOutput, true, timeout
+                baseUrl, apiKey, model, maxTokens, systemPrompt, userPrompt, allowStructuredOutput, true, timeout
         );
     }
 
@@ -71,7 +70,6 @@ public final class GeminiDialect implements ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String systemPrompt,
             String userPrompt,
@@ -94,7 +92,6 @@ public final class GeminiDialect implements ProviderDialect {
         root.add("contents", buildSingleUserContents(userPrompt));
 
         JsonObject genConfig = new JsonObject();
-        genConfig.addProperty("temperature", temperature);
         genConfig.addProperty("maxOutputTokens", maxTokens);
         if (allowStructuredOutput) {
             genConfig.addProperty("responseMimeType", "application/json");
@@ -128,12 +125,11 @@ public final class GeminiDialect implements ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String summaryPrompt,
             Duration timeout
     ) {
-        return buildSummarizeRequest(baseUrl, apiKey, model, temperature, maxTokens, summaryPrompt, true, timeout);
+        return buildSummarizeRequest(baseUrl, apiKey, model, maxTokens, summaryPrompt, true, timeout);
     }
 
     @Override
@@ -141,7 +137,6 @@ public final class GeminiDialect implements ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String summaryPrompt,
             boolean allowThinkingConfig,
@@ -151,7 +146,6 @@ public final class GeminiDialect implements ProviderDialect {
         root.add("contents", buildSingleUserContents(summaryPrompt));
 
         JsonObject genConfig = new JsonObject();
-        genConfig.addProperty("temperature", temperature);
         genConfig.addProperty("maxOutputTokens", maxTokens);
         if (allowThinkingConfig) {
             JsonObject thinkingConfig = buildThinkingConfig(model);

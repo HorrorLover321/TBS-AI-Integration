@@ -1,5 +1,6 @@
 package net.tbsai.event;
 
+import net.tbsai.llm.NullArtifact;
 import net.tbsai.memory.TbsAiMemoryData;
 
 import java.util.UUID;
@@ -37,6 +38,12 @@ public interface TbsWorldAdapter {
      * Returns EXECUTED, NOT_REGISTERED, CANNOT_EXECUTE, or FAILED.
      */
     EventOutcome runCatalogEvent(UUID playerId, String normalizedEventId);
+
+    /**
+     * Executes a validated contextual artifact (sign, book, actionbar, fake_advancement, system_popup)
+     * on the server thread.
+     */
+    ArtifactOutcome executeArtifact(UUID playerId, NullArtifact artifact);
 
     void executeOnServerThread(Runnable task);
 }

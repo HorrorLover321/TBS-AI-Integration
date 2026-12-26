@@ -135,19 +135,17 @@ public class TbsAiConfigScreen extends Screen {
         ).bounds(controlX + modelBoxWidth + 4, 0, selectModelBtnWidth, 20).build();
         list.addRow(Component.translatable("tbsai.config.model"), List.of(modelBox, selectModelButton));
 
-        // 5-14. Resettable numeric & boolean rows
-        addResettableTextRow("tbsai.config.temperature", ResettableField.TEMPERATURE, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
+        // 5-12. Resettable numeric & boolean rows
         addResettableTextRow("tbsai.config.max_tokens", ResettableField.MAX_TOKENS, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
+        addResettableTextRow("tbsai.config.artifact_max_tokens", ResettableField.ARTIFACT_MAX_TOKENS, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
         addResettableBoolRow("tbsai.config.events_enabled", ResettableField.EVENTS_ENABLED, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
-        addResettableTextRow("tbsai.config.event_chance", ResettableField.EVENT_CHANCE, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
         addResettableTextRow("tbsai.config.event_cooldown", ResettableField.EVENT_COOLDOWN_MINUTES, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
         addResettableTextRow("tbsai.config.max_events_per_hour", ResettableField.MAX_EVENTS_PER_HOUR, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
-        addResettableTextRow("tbsai.config.cave_sound_chance", ResettableField.CAVE_SOUND_CHANCE, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
-        addResettableBoolRow("tbsai.config.respect_native", ResettableField.RESPECT_NATIVE_RESPONSES, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
-        addResettableBoolRow("tbsai.config.memory_enabled", ResettableField.MEMORY_ENABLED, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
-        addResettableTextRow("tbsai.config.summary_every", ResettableField.SUMMARY_EVERY, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
+        addResettableBoolRow("tbsai.config.artifacts_enabled", ResettableField.ARTIFACTS_ENABLED, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
+        addResettableTextRow("tbsai.config.artifact_cooldown", ResettableField.ARTIFACT_COOLDOWN_MINUTES, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
+        addResettableTextRow("tbsai.config.max_artifacts_per_hour", ResettableField.MAX_ARTIFACTS_PER_HOUR, controlX, resettableControlWidth, resetBtnX, resetBtnWidth);
 
-        // 15. System Prompt (resettable)
+        // 13. System Prompt (resettable)
         Button editPromptButton = Button.builder(Component.translatable("tbsai.config.edit"), b ->
                 this.minecraft.setScreen(new SystemPromptEditScreen(
                         this,

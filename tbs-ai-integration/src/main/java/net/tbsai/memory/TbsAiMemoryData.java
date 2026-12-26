@@ -24,11 +24,15 @@ public class TbsAiMemoryData extends SavedData {
     private final List<MemoryEntry> entries = new ArrayList<>();
     private final List<String> recentEvents = new ArrayList<>();
     private final Deque<Long> eventHistory1h = new ArrayDeque<>();
+    private final Deque<Long> artifactHistory1h = new ArrayDeque<>();
     private String summary = "";
     private int entriesSinceLastSummary = 0;
     private long lastRepChangeGameTime = -1L;
     private int messagesSinceRepChange = 0;
     private long lastEventGameTime = -1L;
+    private long lastArtifactGameTime = -1L;
+    private String lastArtifactType = "";
+    private long lastDeathGameTime = -1L;
 
     public TbsAiMemoryData() {
     }
@@ -125,7 +129,7 @@ public class TbsAiMemoryData extends SavedData {
     public synchronized void recordEventExecution(String eventId, long gameTime, boolean trackRateLimits) {
         addRecentEvent(eventId);
         if (trackRateLimits) {
-            pruneEventHistoryLocked(gameTime - ROLLING_HOUR_TICKS, gameTime);
+            pruneHistoryLocked(eventHistory1h, gameTime - ROLLING_HOUR_TICKS, gameTime);
             this.lastEventGameTime = gameTime;
             this.eventHistory1h.addLast(gameTime);
             setDirty();
@@ -141,7 +145,7 @@ public class TbsAiMemoryData extends SavedData {
     }
 
     public synchronized int countEventsInRollingHour(long currentGameTime) {
-        if (pruneEventHistoryLocked(currentGameTime - ROLLING_HOUR_TICKS, currentGameTime)) {
+        if (pruneHistoryLocked(eventHistory1h, currentGameTime - ROLLING_HOUR_TICKS, currentGameTime)) {
             setDirty();
         }
         return eventHistory1h.size();
@@ -151,14 +155,55 @@ public class TbsAiMemoryData extends SavedData {
         long upperBound = cutoffGameTime <= Long.MAX_VALUE - ROLLING_HOUR_TICKS
                 ? cutoffGameTime + ROLLING_HOUR_TICKS
                 : Long.MAX_VALUE;
-        if (pruneEventHistoryLocked(cutoffGameTime, upperBound)) {
+        if (pruneHistoryLocked(eventHistory1h, cutoffGameTime, upperBound)) {
             setDirty();
         }
         return eventHistory1h.size();
     }
 
-    private boolean pruneEventHistoryLocked(long cutoffGameTime, long currentGameTime) {
-        return eventHistory1h.removeIf(ts -> ts < cutoffGameTime || ts > currentGameTime);
+    public synchronized void recordArtifactExecution(String artifactType, long gameTime, boolean trackRateLimits) {
+        if (artifactType != null && !artifactType.isBlank()) {
+            this.lastArtifactType = artifactType;
+            setDirty();
+        }
+        if (trackRateLimits) {
+            pruneHistoryLocked(artifactHistory1h, gameTime - ROLLING_HOUR_TICKS, gameTime);
+            this.lastArtifactGameTime = gameTime;
+            this.artifactHistory1h.addLast(gameTime);
+            setDirty();
+        }
+    }
+
+    public synchronized long getLastArtifactGameTime() {
+        return lastArtifactGameTime;
+    }
+
+    public synchronized String getLastArtifactType() {
+        return lastArtifactType.isBlank() ? "none" : lastArtifactType;
+    }
+
+    public synchronized List<Long> getArtifactHistory1h() {
+        return new ArrayList<>(artifactHistory1h);
+    }
+
+    public synchronized int countArtifactsInRollingHour(long currentGameTime) {
+        if (pruneHistoryLocked(artifactHistory1h, currentGameTime - ROLLING_HOUR_TICKS, currentGameTime)) {
+            setDirty();
+        }
+        return artifactHistory1h.size();
+    }
+
+    public synchronized void markPlayerDied(long gameTime) {
+        this.lastDeathGameTime = gameTime;
+        setDirty();
+    }
+
+    public synchronized long getLastDeathGameTime() {
+        return lastDeathGameTime;
+    }
+
+    private static boolean pruneHistoryLocked(Deque<Long> history, long cutoffGameTime, long currentGameTime) {
+        return history.removeIf(ts -> ts < cutoffGameTime || ts > currentGameTime);
     }
 
     public synchronized String getLastEvent() {
@@ -186,11 +231,15 @@ public class TbsAiMemoryData extends SavedData {
         entries.clear();
         recentEvents.clear();
         eventHistory1h.clear();
+        artifactHistory1h.clear();
         summary = "";
         entriesSinceLastSummary = 0;
         lastRepChangeGameTime = -1L;
         messagesSinceRepChange = 0;
         lastEventGameTime = -1L;
+        lastArtifactGameTime = -1L;
+        lastArtifactType = "";
+        lastDeathGameTime = -1L;
         setDirty();
     }
 
@@ -213,13 +262,12 @@ public class TbsAiMemoryData extends SavedData {
             tag.putLong("lastRepChangeTime", lastRepChangeGameTime);
             tag.putInt("msgsSinceRepChange", messagesSinceRepChange);
             tag.putLong("lastEventTime", lastEventGameTime);
+            tag.putLong("lastArtifactTime", lastArtifactGameTime);
+            tag.putString("lastArtifactType", lastArtifactType);
+            tag.putLong("lastDeathTime", lastDeathGameTime);
 
-            long[] eventTimes = new long[eventHistory1h.size()];
-            int idx = 0;
-            for (Long ts : eventHistory1h) {
-                eventTimes[idx++] = ts;
-            }
-            tag.putLongArray("eventHistory1h", eventTimes);
+            tag.putLongArray("eventHistory1h", toLongArray(eventHistory1h));
+            tag.putLongArray("artifactHistory1h", toLongArray(artifactHistory1h));
 
             ListTag eventsTag = new ListTag();
             for (String ev : recentEvents) {
@@ -228,6 +276,15 @@ public class TbsAiMemoryData extends SavedData {
             tag.put("recentEvents", eventsTag);
         }
         return tag;
+    }
+
+    private static long[] toLongArray(Deque<Long> values) {
+        long[] array = new long[values.size()];
+        int idx = 0;
+        for (Long ts : values) {
+            array[idx++] = ts;
+        }
+        return array;
     }
 
     public static TbsAiMemoryData load(CompoundTag tag, HolderLookup.Provider registries) {
@@ -246,9 +303,21 @@ public class TbsAiMemoryData extends SavedData {
         data.lastEventGameTime = tag.contains("lastEventTime", Tag.TAG_LONG)
                 ? tag.getLong("lastEventTime")
                 : -1L;
+        data.lastArtifactGameTime = tag.contains("lastArtifactTime", Tag.TAG_LONG)
+                ? tag.getLong("lastArtifactTime")
+                : -1L;
+        data.lastArtifactType = tag.getString("lastArtifactType");
+        data.lastDeathGameTime = tag.contains("lastDeathTime", Tag.TAG_LONG)
+                ? tag.getLong("lastDeathTime")
+                : -1L;
         if (tag.contains("eventHistory1h", Tag.TAG_LONG_ARRAY)) {
             for (long ts : tag.getLongArray("eventHistory1h")) {
                 data.eventHistory1h.addLast(ts);
+            }
+        }
+        if (tag.contains("artifactHistory1h", Tag.TAG_LONG_ARRAY)) {
+            for (long ts : tag.getLongArray("artifactHistory1h")) {
+                data.artifactHistory1h.addLast(ts);
             }
         }
 

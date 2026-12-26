@@ -5,14 +5,16 @@ import net.minecraft.server.level.ServerPlayer;
 import net.neoforged.bus.api.EventPriority;
 import net.neoforged.bus.api.SubscribeEvent;
 import net.neoforged.neoforge.event.ServerChatEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.tbsai.llm.LlmManager;
+import net.tbsai.llm.NullArtifact;
 
 /**
- * Thin NeoForge event adapter forwarding server chat, tick, logout, shutdown,
- * and command event triggers into {@link ChatTurnOrchestrator}.
+ * Thin NeoForge event adapter forwarding server chat, tick, death, logout, shutdown,
+ * and command event/artifact triggers into {@link ChatTurnOrchestrator}.
  */
 public final class ChatHandler {
     private static volatile MinecraftServer activeServer;
@@ -51,6 +53,18 @@ public final class ChatHandler {
         );
     }
 
+    public static ArtifactOutcome executeCommandArtifact(ServerPlayer player, NullArtifact artifact) {
+        if (player == null || player.server == null) {
+            return ArtifactOutcome.FAILED;
+        }
+        return getOrchestrator(player.server).tryExecuteArtifact(
+                player.getUUID(),
+                player.serverLevel().getGameTime(),
+                artifact,
+                true
+        );
+    }
+
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void onServerChat(ServerChatEvent event) {
         if (event.isCanceled()) {
@@ -65,6 +79,16 @@ public final class ChatHandler {
                 event.getRawText(),
                 player.serverLevel().getGameTime()
         );
+    }
+
+    @SubscribeEvent
+    public static void onLivingDeath(LivingDeathEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player && player.server != null) {
+            getOrchestrator(player.server).onPlayerDeath(
+                    player.getUUID(),
+                    player.serverLevel().getGameTime()
+            );
+        }
     }
 
     @SubscribeEvent

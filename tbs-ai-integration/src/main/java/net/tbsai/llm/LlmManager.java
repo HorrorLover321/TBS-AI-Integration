@@ -33,7 +33,6 @@ public final class LlmManager {
             String apiKey,
             String baseUrl,
             String model,
-            double temperature,
             int maxTokens
     ) {
         ProviderType effectiveProvider = provider != null ? provider : ProviderType.GEMINI;
@@ -44,7 +43,7 @@ public final class LlmManager {
         ProviderDialect dialect = (effectiveProvider == ProviderType.GEMINI)
                 ? GeminiDialect.INSTANCE
                 : OpenAiDialect.INSTANCE;
-        return new HttpLlmClient(dialect, apiKey, effectiveBaseUrl, effectiveModel, temperature, maxTokens);
+        return new HttpLlmClient(dialect, apiKey, effectiveBaseUrl, effectiveModel, maxTokens);
     }
 
     private static LlmClient createFromConfig() {
@@ -52,9 +51,8 @@ public final class LlmManager {
         String apiKey = TbsAiConfig.API_KEY.get();
         String baseUrl = TbsAiConfig.BASE_URL.get();
         String model = TbsAiConfig.MODEL.get();
-        double temperature = TbsAiConfig.TEMPERATURE.get();
         int maxTokens = TbsAiConfig.MAX_TOKENS.get();
 
-        return createClient(provider, apiKey, baseUrl, model, temperature, maxTokens);
+        return createClient(provider, apiKey, baseUrl, model, maxTokens);
     }
 }

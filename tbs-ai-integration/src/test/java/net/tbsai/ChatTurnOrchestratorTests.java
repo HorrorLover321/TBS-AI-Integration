@@ -3,6 +3,7 @@ package net.tbsai;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.minecraft.nbt.CompoundTag;
+import net.tbsai.event.ArtifactOutcome;
 import net.tbsai.event.ChatTurnOrchestrator;
 import net.tbsai.event.EventOutcome;
 import net.tbsai.event.OrchestratorSettings;
@@ -10,6 +11,7 @@ import net.tbsai.event.PlayerWorldSnapshot;
 import net.tbsai.event.TbsWorldAdapter;
 import net.tbsai.llm.LlmClient;
 import net.tbsai.llm.LlmResponse;
+import net.tbsai.llm.NullArtifact;
 import net.tbsai.memory.TbsAiMemoryData;
 import net.tbsai.tbs.NullContract;
 import org.junit.jupiter.api.Test;
@@ -26,7 +28,6 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -46,6 +47,9 @@ public class ChatTurnOrchestratorTests {
         final List<String> executedEvents = new ArrayList<>();
         final List<Long> executedEventTicks = new ArrayList<>();
         final Map<String, EventOutcome> eventOverrides = new HashMap<>();
+        final List<NullArtifact> executedArtifacts = new ArrayList<>();
+        final List<Long> executedArtifactTicks = new ArrayList<>();
+        final Map<NullArtifact.Type, ArtifactOutcome> artifactOverrides = new HashMap<>();
 
         long gameTime = 1000L;
         long dayTime = 18000L; // night
@@ -112,6 +116,16 @@ public class ChatTurnOrchestratorTests {
         }
 
         @Override
+        public ArtifactOutcome executeArtifact(UUID playerId, NullArtifact artifact) {
+            ArtifactOutcome outcome = artifactOverrides.getOrDefault(artifact.type(), ArtifactOutcome.EXECUTED);
+            if (outcome == ArtifactOutcome.EXECUTED) {
+                executedArtifacts.add(artifact);
+                executedArtifactTicks.add(tickCounter);
+            }
+            return outcome;
+        }
+
+        @Override
         public void executeOnServerThread(Runnable task) {
             task.run();
         }
@@ -121,13 +135,20 @@ public class ChatTurnOrchestratorTests {
         final Deque<CompletableFuture<LlmResponse>> generateQueue = new ArrayDeque<>();
         final Deque<CompletableFuture<String>> summarizeQueue = new ArrayDeque<>();
         final List<String> capturedUserPrompts = new ArrayList<>();
+        final List<Integer> capturedMaxTokens = new ArrayList<>();
         int generateCalls = 0;
         int summarizeCalls = 0;
 
         @Override
         public CompletableFuture<LlmResponse> generate(String systemPrompt, String userPrompt) {
+            return generate(systemPrompt, userPrompt, -1);
+        }
+
+        @Override
+        public CompletableFuture<LlmResponse> generate(String systemPrompt, String userPrompt, int maxTokensOverride) {
             generateCalls++;
             capturedUserPrompts.add(userPrompt);
+            capturedMaxTokens.add(maxTokensOverride);
             CompletableFuture<LlmResponse> next = generateQueue.pollFirst();
             return next != null ? next : CompletableFuture.completedFuture(LlmResponse.empty(200, 10));
         }
@@ -226,7 +247,9 @@ public class ChatTurnOrchestratorTests {
 
         OrchestratorSettings settings = new OrchestratorSettings(
                 true, true, 50,
-                true, 100, 4, 20,
+                300, 800,
+                true, 4, 20,
+                true, 5, 10,
                 100, "", false
         );
 
@@ -269,11 +292,110 @@ public class ChatTurnOrchestratorTests {
         assertEquals(24L, world.caveSoundTicks.get(0));
         assertTrue(world.executedEvents.isEmpty());
 
-        // Tick 44 (20 ticks after last line) executes the event
+        // Tick 44 (20 ticks after last line) executes the event directly (no eventChance coin flip)
         advanceTicks(orchestrator, world, 20);
         assertEquals(List.of("null_scare"), world.executedEvents);
         assertEquals(44L, world.executedEventTicks.get(0));
         assertEquals(List.of("Line one", "Line two"), world.sentLines, "Line cap must stay at 2");
+    }
+
+    @Test
+    void testArtifactDelayedSchedulingMaxTokensRoutingAndRateLimitsPersistence() {
+        UUID playerId = UUID.randomUUID();
+        InMemoryWorldAdapter world = new InMemoryWorldAdapter();
+        world.activePlayers.add(playerId);
+
+        OrchestratorSettings settings = new OrchestratorSettings(
+                true, true, 50,
+                300, 950, // distinct artifactMaxTokens = 950
+                true, 4, 20,
+                true, 5, 2, // 5 min cooldown (6000 ticks), max 2 artifacts / hour
+                0, "", false
+        );
+
+        StubLlmClient llm = new StubLlmClient();
+        AtomicLong clock = new AtomicLong(20_000L);
+        ChatTurnOrchestrator orchestrator = new ChatTurnOrchestrator(
+                world, () -> llm, () -> settings, clock::get, new Random(11L)
+        );
+
+        // Turn 1: artifact eligible -> must request artifactMaxTokens=950 and omit can_create_artifact:false
+        CompletableFuture<LlmResponse> f1 = new CompletableFuture<>();
+        llm.generateQueue.add(f1);
+        orchestrator.onPlayerChat(playerId, "is anyone there", world.gameTime);
+        assertEquals(950, llm.capturedMaxTokens.get(0), "Artifact-eligible turn must use artifactMaxTokens");
+        assertFalse(llm.capturedUserPrompts.get(0).contains("can_create_artifact"));
+
+        clock.addAndGet(10_000L);
+        NullArtifact actionbar = NullArtifact.actionbar("Right behind you.");
+        f1.complete(new LlmResponse(List.of("Look up."), null, 0, actionbar, 200, 50, ""));
+
+        // Subtle artifact must NOT fire immediately (ticks 1..79)
+        advanceTicks(orchestrator, world, 79);
+        assertEquals(List.of("Look up."), world.sentLines);
+        assertTrue(world.executedArtifacts.isEmpty(), "Artifact must be delayed after chat reply");
+
+        // Must fire within 80..160 ticks window
+        advanceTicks(orchestrator, world, 81);
+        assertEquals(1, world.executedArtifacts.size());
+        assertEquals(NullArtifact.Type.ACTIONBAR, world.executedArtifacts.get(0).type());
+        long subtleTick = world.executedArtifactTicks.get(0);
+        assertTrue(subtleTick >= 80 && subtleTick <= 160, "Subtle artifact tick out of 4-8s range: " + subtleTick);
+
+        // Turn 2 while on 5-minute artifact cooldown -> must fall back to regular maxTokens=300 and send can_create_artifact:false
+        CompletableFuture<LlmResponse> f2 = new CompletableFuture<>();
+        llm.generateQueue.add(f2);
+        orchestrator.onPlayerChat(playerId, "hello again", world.gameTime);
+        assertEquals(300, llm.capturedMaxTokens.get(1), "Cooldown turn must use standard maxTokens");
+        assertTrue(llm.capturedUserPrompts.get(1).contains("\"can_create_artifact\":false"));
+        f2.complete(new LlmResponse(List.of("Still here."), null, 0, NullArtifact.sign(List.of("BLOCKED")), 200, 30, ""));
+        advanceTicks(orchestrator, world, 520);
+        assertEquals(1, world.executedArtifacts.size(), "Cooldown must block second artifact");
+
+        // Simulate logout + NBT round-trip: 5-min cooldown must survive relog
+        long firstArtifactTime = world.getMemory(playerId).getLastArtifactGameTime();
+        orchestrator.onPlayerLoggedOut(playerId);
+        CompoundTag savedTag = world.getMemory(playerId).save(new CompoundTag(), null);
+        world.memories.put(playerId, TbsAiMemoryData.load(savedTag, null));
+
+        NullArtifact sign = NullArtifact.sign(List.of("TURN AROUND"));
+        assertEquals(ArtifactOutcome.RATE_LIMITED,
+                orchestrator.tryExecuteArtifact(playerId, firstArtifactTime + 5999L, sign, false),
+                "Persisted 5-minute cooldown must survive logout/relog");
+
+        // After 6000 ticks cooldown expires -> 2nd artifact succeeds
+        assertEquals(ArtifactOutcome.EXECUTED,
+                orchestrator.tryExecuteArtifact(playerId, firstArtifactTime + 6000L, sign, false));
+
+        // 3rd artifact after another 6000 ticks hits rolling 1-hour limit (2)
+        assertEquals(ArtifactOutcome.RATE_LIMITED,
+                orchestrator.tryExecuteArtifact(playerId, firstArtifactTime + 12000L, sign, false));
+
+        // After 72001 ticks from first artifact, rolling window evicts first timestamp -> allowed again
+        assertEquals(ArtifactOutcome.EXECUTED,
+                orchestrator.tryExecuteArtifact(playerId, firstArtifactTime + 72001L, sign, false));
+
+        // Command bypass ignores cooldown/limit
+        assertEquals(ArtifactOutcome.EXECUTED,
+                orchestrator.tryExecuteArtifact(playerId, firstArtifactTime + 72002L, sign, true));
+
+        // World artifact scheduling window: 200..500 ticks after last line
+        world.executedArtifacts.clear();
+        world.executedArtifactTicks.clear();
+        world.gameTime = firstArtifactTime + 200_000L;
+        world.tickCounter = 0L;
+        CompletableFuture<LlmResponse> f3 = new CompletableFuture<>();
+        llm.generateQueue.add(f3);
+        orchestrator.onPlayerChat(playerId, "leave me alone", world.gameTime);
+        clock.addAndGet(10_000L);
+        f3.complete(new LlmResponse(List.of("No."), null, 0, NullArtifact.systemPopup("", "You cannot leave."), 200, 40, ""));
+
+        advanceTicks(orchestrator, world, 199);
+        assertTrue(world.executedArtifacts.isEmpty(), "World/popup artifact must wait at least 10s (200 ticks)");
+        advanceTicks(orchestrator, world, 301);
+        assertEquals(1, world.executedArtifacts.size());
+        long popupTick = world.executedArtifactTicks.get(0);
+        assertTrue(popupTick >= 200 && popupTick <= 500, "Popup artifact tick out of 10-25s range: " + popupTick);
     }
 
     @Test
@@ -284,7 +406,9 @@ public class ChatTurnOrchestratorTests {
 
         OrchestratorSettings settings = new OrchestratorSettings(
                 true, true, 50,
-                true, 100, 4, 2, // 4 min cooldown (4800 ticks), max 2 events / hour
+                300, 800,
+                true, 4, 2, // 4 min cooldown (4800 ticks), max 2 events / hour
+                true, 5, 10,
                 0, "", false
         );
 
@@ -328,10 +452,12 @@ public class ChatTurnOrchestratorTests {
         InMemoryWorldAdapter world = new InMemoryWorldAdapter();
         world.activePlayers.add(playerId);
 
-        // Minimum valid summaryEvery = 5 (previously caused 5 - 10 = -5 underflow on failure!)
+        // Minimum valid summaryEvery = 5
         OrchestratorSettings settings = new OrchestratorSettings(
                 true, true, 5,
-                false, 0, 4, 20,
+                300, 800,
+                false, 4, 20,
+                false, 5, 10,
                 0, "", false
         );
 
@@ -366,7 +492,7 @@ public class ChatTurnOrchestratorTests {
     }
 
     @Test
-    void testBuildUserPromptAssemblesExactWorldStateJsonAndLogoutCancelsTasks() {
+    void testBuildUserPromptCompactWorldStateOmissionAndDeathTracking() {
         UUID playerId = UUID.randomUUID();
         TbsAiMemoryData memory = new TbsAiMemoryData();
         memory.setSummary("Player fears caves.");
@@ -376,33 +502,74 @@ public class ChatTurnOrchestratorTests {
         memory.addRecentEvent("behind_you");
         memory.addEntry("player", "hello?", 500L);
 
-        PlayerWorldSnapshot nightSnap = new PlayerWorldSnapshot(
+        // Case 1: Underground in rain, empty offhand, active effects, recently died
+        memory.markPlayerDied(900L);
+        PlayerWorldSnapshot caveSnap = new PlayerWorldSnapshot(
                 playerId, "Alex", 1000L, 24000L * 3 + 18000L,
-                "minecraft:overworld", 12.34, 15, "minecraft:plains", 20, "BAD"
+                "minecraft:overworld", 12.34, 15, "minecraft:dripstone_caves", 20, "BAD",
+                -24, true, 2, "rain", "iron_pickaxe", null, List.of("darkness", "poison"), false
         );
-        String prompt = ChatTurnOrchestrator.buildUserPrompt(nightSnap, "stop following me", memory);
+        String cavePrompt = ChatTurnOrchestrator.buildUserPrompt(caveSnap, "stop following me", memory, true, true);
+        assertTrue(cavePrompt.contains("PREVIOUS ENCOUNTERS SUMMARY:\nPlayer fears caves."));
+        assertTrue(cavePrompt.contains("CURRENT PLAYER MESSAGE:\nplayer: stop following me"));
 
-        assertTrue(prompt.contains("PREVIOUS ENCOUNTERS SUMMARY:\nPlayer fears caves."));
-        assertTrue(prompt.contains("CURRENT PLAYER MESSAGE:\nplayer: stop following me"));
+        JsonObject caveWs = JsonParser.parseString(cavePrompt.split("\n")[1]).getAsJsonObject();
+        assertEquals("Alex", caveWs.get("player").getAsString());
+        assertEquals("BAD", caveWs.get("reputation").getAsString());
+        assertEquals(20, caveWs.get("reputation_score").getAsInt());
+        assertTrue(caveWs.get("can_change_reputation").getAsBoolean());
+        assertFalse(caveWs.has("can_create_artifact"), "can_create_artifact omitted when true");
+        assertEquals(3L, caveWs.get("day").getAsLong());
+        assertEquals("night", caveWs.get("time").getAsString());
+        assertEquals(12.3, caveWs.get("health").getAsDouble(), 1e-6);
+        assertEquals(-24, caveWs.get("y").getAsInt());
+        assertTrue(caveWs.get("in_cave").getAsBoolean());
+        assertEquals(2, caveWs.get("light").getAsInt());
+        assertFalse(caveWs.has("weather"), "Weather must be omitted when player is underground (in_cave=true)");
+        assertEquals("iron_pickaxe", caveWs.get("main_hand").getAsString());
+        assertFalse(caveWs.has("off_hand"), "Empty off_hand must be omitted");
+        assertEquals(2, caveWs.getAsJsonArray("effects").size());
+        assertTrue(caveWs.get("died_recently").getAsBoolean(), "Recent death from memory must set died_recently");
+        assertEquals(3, caveWs.getAsJsonArray("recent_events").size(), "At most last 3 recent events included");
+        assertEquals("eyes", caveWs.getAsJsonArray("recent_events").get(0).getAsString());
 
-        // Extract JSON line right after CURRENT WORLD STATE:
-        String jsonLine = prompt.split("\n")[1];
-        JsonObject ws = JsonParser.parseString(jsonLine).getAsJsonObject();
-        assertEquals("Alex", ws.get("player").getAsString());
-        assertEquals("BAD", ws.get("reputation").getAsString());
-        assertEquals(20, ws.get("reputation_score").getAsInt());
-        assertTrue(ws.get("can_change_reputation").getAsBoolean());
-        assertEquals(3L, ws.get("day").getAsLong());
-        assertEquals("night", ws.get("time").getAsString());
-        assertEquals(12.3, ws.get("health").getAsDouble(), 1e-6);
-        assertEquals(3, ws.getAsJsonArray("recent_events").size(), "At most last 3 recent events included");
-        assertEquals("eyes", ws.getAsJsonArray("recent_events").get(0).getAsString());
+        // Case 2: Above ground in clear weather, no effects, old death (>6000 ticks), both hands empty
+        PlayerWorldSnapshot clearSurfaceSnap = new PlayerWorldSnapshot(
+                playerId, "Alex", 10_000L, 24000L * 4 + 6000L,
+                "minecraft:overworld", 20.0, 20, "minecraft:plains", 50, "NORMAL",
+                70, false, 15, "clear", null, null, List.of(), false
+        );
+        JsonObject clearWs = JsonParser.parseString(
+                ChatTurnOrchestrator.buildUserPrompt(clearSurfaceSnap, "hi", memory, false, false).split("\n")[1]
+        ).getAsJsonObject();
+        assertEquals(70, clearWs.get("y").getAsInt());
+        assertFalse(clearWs.has("in_cave"));
+        assertFalse(clearWs.has("weather"), "Clear weather must be omitted");
+        assertFalse(clearWs.has("main_hand"));
+        assertFalse(clearWs.has("off_hand"));
+        assertFalse(clearWs.has("effects"), "Empty effects must be omitted");
+        assertFalse(clearWs.has("died_recently"), "Death older than 6000 ticks must be omitted");
+        assertFalse(clearWs.get("can_create_artifact").getAsBoolean(), "can_create_artifact:false included when gated");
 
-        // Logout cancels queued tasks
+        // Case 3: Above ground in thunder with shield in offhand
+        PlayerWorldSnapshot stormSnap = new PlayerWorldSnapshot(
+                playerId, "Alex", 10_000L, 24000L * 4 + 14000L,
+                "minecraft:overworld", 18.0, 18, "minecraft:forest", 50, "NORMAL",
+                68, false, 6, "thunder", null, "shield", List.of(), false
+        );
+        JsonObject stormWs = JsonParser.parseString(
+                ChatTurnOrchestrator.buildUserPrompt(stormSnap, "storm", memory, false, true).split("\n")[1]
+        ).getAsJsonObject();
+        assertEquals("thunder", stormWs.get("weather").getAsString());
+        assertEquals("shield", stormWs.get("off_hand").getAsString());
+
+        // Logout cancels queued lines and artifacts
         InMemoryWorldAdapter world = new InMemoryWorldAdapter();
         world.activePlayers.add(playerId);
         StubLlmClient llm = new StubLlmClient();
-        llm.generateQueue.add(CompletableFuture.completedFuture(new LlmResponse(List.of("Late line"), null, 0, 200, 10, "")));
+        llm.generateQueue.add(CompletableFuture.completedFuture(
+                new LlmResponse(List.of("Late line"), null, 0, NullArtifact.actionbar("Ghost"), 200, 10, "")
+        ));
 
         ChatTurnOrchestrator orchestrator = new ChatTurnOrchestrator(
                 world, () -> llm, OrchestratorSettings::defaults, () -> 1000L, new Random(1L)
@@ -410,8 +577,9 @@ public class ChatTurnOrchestratorTests {
         orchestrator.onPlayerChat(playerId, "hi", 100L);
         world.activePlayers.remove(playerId);
         orchestrator.onPlayerLoggedOut(playerId);
-        advanceTicks(orchestrator, world, 200);
+        advanceTicks(orchestrator, world, 600);
         assertTrue(world.sentLines.isEmpty(), "Logged-out player must receive no scheduled lines");
+        assertTrue(world.executedArtifacts.isEmpty(), "Logged-out player must receive no scheduled artifacts");
     }
 
     @Test
@@ -424,7 +592,9 @@ public class ChatTurnOrchestratorTests {
 
         OrchestratorSettings disabledMemory = new OrchestratorSettings(
                 true, false, 5,
-                false, 0, 4, 20,
+                300, 800,
+                false, 4, 20,
+                false, 5, 10,
                 0, "", false
         );
 
@@ -495,7 +665,9 @@ public class ChatTurnOrchestratorTests {
 
         OrchestratorSettings settings = new OrchestratorSettings(
                 true, true, 5,
-                true, 100, 4, 1,
+                300, 800,
+                true, 4, 1,
+                true, 5, 1,
                 0, "", false
         );
 
@@ -526,7 +698,7 @@ public class ChatTurnOrchestratorTests {
         assertEquals(4, memory.getEntriesSinceLastSummary(),
                 "Entries added while async summary was in flight must not be lost");
 
-        // Backward gameTime jump (50000 -> 1000) must not trap reputation or event rate limits
+        // Backward gameTime jump (50000 -> 1000) must not trap reputation, event, or artifact rate limits
         memory.markReputationChanged(50_000L);
         for (int i = 0; i < NullContract.REPUTATION_MIN_MESSAGES; i++) {
             memory.incrementMessagesSinceRepChange();
@@ -535,5 +707,8 @@ public class ChatTurnOrchestratorTests {
 
         memory.recordEventExecution("null_scare", 50_000L, true);
         assertTrue(ChatTurnOrchestrator.canTriggerEvent(memory, 1000L, settings));
+
+        memory.recordArtifactExecution("sign", 50_000L, true);
+        assertTrue(ChatTurnOrchestrator.canCreateArtifact(memory, 1000L, settings));
     }
 }

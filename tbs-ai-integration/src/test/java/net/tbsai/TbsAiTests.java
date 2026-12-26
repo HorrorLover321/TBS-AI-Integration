@@ -9,6 +9,7 @@ import net.tbsai.llm.HttpLlmClient;
 import net.tbsai.llm.LlmClient;
 import net.tbsai.llm.LlmManager;
 import net.tbsai.llm.LlmResponse;
+import net.tbsai.llm.NullArtifact;
 import net.tbsai.llm.OpenAiDialect;
 import net.tbsai.memory.MemoryEntry;
 import net.tbsai.memory.TbsAiMemoryData;
@@ -57,6 +58,145 @@ public class TbsAiTests {
         assertEquals("I see you.", resp.messages().get(0));
         assertEquals("Why are you here?", resp.messages().get(1));
         assertEquals("null_scare", resp.event());
+        assertNull(resp.artifact());
+    }
+
+    @Test
+    void testLlmResponseArtifactParsingForAllFiveTypes() {
+        // 1. Sign
+        LlmResponse signResp = LlmResponse.parse("""
+                {
+                  "messages": ["Look behind you."],
+                  "event": null,
+                  "reputation_change": 0,
+                  "artifact": {
+                    "type": "sign",
+                    "lines": ["TURN AROUND", "NOT ALONE", "LINE 3", "LINE 4", "LINE 5 DROPPED"]
+                  }
+                }
+                """, 200, 90);
+        assertNotNull(signResp.artifact());
+        assertEquals(NullArtifact.Type.SIGN, signResp.artifact().type());
+        assertEquals(List.of("TURN AROUND", "NOT ALONE", "LINE 3", "LINE 4"), signResp.artifact().lines());
+
+        // 2. Book (encrypted)
+        LlmResponse bookResp = LlmResponse.parse("""
+                {
+                  "messages": ["Read it."],
+                  "event": null,
+                  "artifact": {
+                    "type": "book",
+                    "title": "err.log",
+                    "author": "xXram2dieXx",
+                    "pages": ["You came back to the cave.", "Nothing can be changed."],
+                    "encrypted": true
+                  }
+                }
+                """, 200, 95);
+        assertNotNull(bookResp.artifact());
+        assertEquals(NullArtifact.Type.BOOK, bookResp.artifact().type());
+        assertEquals("err.log", bookResp.artifact().title());
+        assertEquals("xXram2dieXx", bookResp.artifact().author());
+        assertTrue(bookResp.artifact().encrypted());
+        assertEquals(2, bookResp.artifact().lines().size());
+
+        // 3. Actionbar
+        LlmResponse barResp = LlmResponse.parse("""
+                {
+                  "messages": ["Quiet."],
+                  "artifact": {
+                    "type": "actionbar",
+                    "text": "  It hears you breathing.  "
+                  }
+                }
+                """, 200, 80);
+        assertNotNull(barResp.artifact());
+        assertEquals(NullArtifact.Type.ACTIONBAR, barResp.artifact().type());
+        assertEquals("It hears you breathing.", barResp.artifact().text());
+
+        // 4. Fake advancement with player/null subject and challenge frame
+        LlmResponse advNull = LlmResponse.parse("""
+                {
+                  "messages": ["Too late."],
+                  "artifact": {
+                    "type": "fake_advancement",
+                    "subject": "null",
+                    "title": "Found You",
+                    "description": "The end is null.",
+                    "frame": "challenge"
+                  }
+                }
+                """, 200, 80);
+        assertNotNull(advNull.artifact());
+        assertEquals(NullArtifact.Type.FAKE_ADVANCEMENT, advNull.artifact().type());
+        assertEquals("null", advNull.artifact().subject());
+        assertEquals("Found You", advNull.artifact().title());
+        assertEquals("The end is null.", advNull.artifact().text());
+        assertEquals("challenge", advNull.artifact().frame());
+
+        LlmResponse advDefault = LlmResponse.parse("""
+                {
+                  "messages": ["Here."],
+                  "artifact": {
+                    "type": "fake_advancement",
+                    "title": "No Way Out"
+                  }
+                }
+                """, 200, 80);
+        assertNotNull(advDefault.artifact());
+        assertEquals("player", advDefault.artifact().subject());
+        assertEquals("task", advDefault.artifact().frame());
+        assertFalse(advDefault.artifact().text().isBlank());
+
+        // 5. System popup with HTML/control-char sanitization
+        LlmResponse popupResp = LlmResponse.parse("""
+                {
+                  "messages": ["Do not sleep."],
+                  "artifact": {
+                    "type": "system_popup",
+                    "title": "LWJGL Alert",
+                    "text": "<html>You cannot sleep here\\nnow.</html>"
+                  }
+                }
+                """, 200, 80);
+        assertNotNull(popupResp.artifact());
+        assertEquals(NullArtifact.Type.SYSTEM_POPUP, popupResp.artifact().type());
+        assertEquals("LWJGL Alert", popupResp.artifact().title());
+        assertFalse(popupResp.artifact().text().contains("<"));
+        assertFalse(popupResp.artifact().text().contains(">"));
+        assertFalse(popupResp.artifact().text().contains("\n"));
+
+        // Unknown / empty artifacts become null without breaking messages
+        LlmResponse unknownArt = LlmResponse.parse("""
+                {"messages": ["Still watching."], "artifact": {"type": "meteor_strike", "text": "boom"}}
+                """, 200, 50);
+        assertEquals(List.of("Still watching."), unknownArt.messages());
+        assertNull(unknownArt.artifact());
+
+        LlmResponse emptySign = LlmResponse.parse("""
+                {"messages": ["Still watching."], "artifact": {"type": "sign", "lines": []}}
+                """, 200, 50);
+        assertNull(emptySign.artifact());
+    }
+
+    @Test
+    void testEncryptBookPagesCoversAllThreeCipherModesDeterministically() {
+        List<String> plain = List.of("The end is null. Can you see me?");
+
+        List<String> hex = NullContract.encryptBookPages(plain, 0L);
+        List<String> bin = NullContract.encryptBookPages(plain, 1L);
+        List<String> caesar = NullContract.encryptBookPages(plain, 2L);
+
+        assertEquals(1, hex.size());
+        assertTrue(hex.get(0).startsWith("[0.1]\n"), "Mode 0 should emit hex dump with [0.1] header");
+        assertNotEquals(plain.get(0), hex.get(0));
+
+        assertEquals(1, bin.size());
+        assertTrue(bin.get(0).matches("[01 \\n]+"), "Mode 1 should emit 8-bit binary chunks: " + bin.get(0));
+
+        assertEquals(1, caesar.size());
+        assertNotEquals(plain.get(0), caesar.get(0));
+        assertEquals(caesar, NullContract.encryptBookPages(plain, 2L), "Cipher must be deterministic for same seed");
     }
 
     @Test
@@ -84,6 +224,7 @@ public class TbsAiTests {
         LlmResponse truncated = LlmResponse.parse(truncatedJson, 200, 90);
         assertTrue(truncated.messages().isEmpty(), "Truncated JSON must never leak fragments into chat");
         assertNull(truncated.event());
+        assertNull(truncated.artifact());
     }
 
     @Test
@@ -94,6 +235,7 @@ public class TbsAiTests {
         assertEquals("I hear you in the dark.", resp.messages().get(0));
         assertEquals("Nothing can be changed.", resp.messages().get(1));
         assertNull(resp.event(), "Fallback must have event = null");
+        assertNull(resp.artifact(), "Fallback must have artifact = null");
     }
 
     @Test
@@ -166,7 +308,7 @@ public class TbsAiTests {
     }
 
     @Test
-    void testDefaultAndCustomSystemPromptGenerateExactCatalogAndDestructiveLists() {
+    void testDefaultAndCustomSystemPromptGenerateExactCatalogDestructiveAndArtifactRules() {
         String fromNull = NullContract.buildSystemPrompt(null);
         String fromBlank = NullContract.buildSystemPrompt("   \n\t  ");
 
@@ -174,7 +316,11 @@ public class TbsAiTests {
         assertTrue(fromNull.contains("IDENTITY AND LORE:"));
         assertTrue(fromNull.contains("VOICE AND LINE RULES:"));
         assertTrue(fromNull.contains("EVENTS AND GATING RULES:"));
+        assertTrue(fromNull.contains("ARTIFACTS RULES:"));
         assertTrue(fromNull.contains("STRICT OUTPUT CONTRACT:"));
+        assertTrue(fromNull.contains("fake_advancement"));
+        assertTrue(fromNull.contains("system_popup"));
+        assertTrue(fromNull.contains("died_recently"));
 
         String expectedCatalogLine = String.join(", ", NullContract.getEventCatalog()) + ".";
         String expectedDestructiveLine = String.join(", ", NullContract.getDestructiveEvents()) + ".";
@@ -185,6 +331,7 @@ public class TbsAiTests {
         String customPrompt = NullContract.buildSystemPrompt(custom);
         assertTrue(customPrompt.startsWith("You are Herobrine. Always reply in Russian."));
         assertFalse(customPrompt.contains("IDENTITY AND LORE:"));
+        assertTrue(customPrompt.contains("ARTIFACTS RULES:"));
         assertTrue(customPrompt.contains(expectedCatalogLine));
         assertTrue(customPrompt.contains(expectedDestructiveLine));
     }
@@ -243,7 +390,7 @@ public class TbsAiTests {
     }
 
     @Test
-    void testMemoryDataPersistenceRoundTripIncludesEventRateLimits() {
+    void testMemoryDataPersistenceRoundTripIncludesEventArtifactAndDeathState() {
         TbsAiMemoryData data = new TbsAiMemoryData();
         data.markReputationChanged(2400L);
         data.addEntry("player", "hello", 2500L);
@@ -251,6 +398,9 @@ public class TbsAiTests {
         data.addEntry("player", "are you there", 2600L);
         data.recordEventExecution("null_scare", 3000L, true);
         data.recordEventExecution("behind_you", 9000L, true);
+        data.recordArtifactExecution("sign", 4000L, true);
+        data.recordArtifactExecution("book", 11000L, true);
+        data.markPlayerDied(10500L);
 
         CompoundTag saved = data.save(new CompoundTag(), null);
         TbsAiMemoryData loaded = TbsAiMemoryData.load(saved, null);
@@ -260,11 +410,19 @@ public class TbsAiTests {
         assertEquals(9000L, loaded.getLastEventGameTime());
         assertEquals(List.of(3000L, 9000L), loaded.getEventHistory1h());
         assertEquals(List.of("null_scare", "behind_you"), loaded.getRecentEvents());
+        assertEquals(11000L, loaded.getLastArtifactGameTime());
+        assertEquals("book", loaded.getLastArtifactType());
+        assertEquals(List.of(4000L, 11000L), loaded.getArtifactHistory1h());
+        assertEquals(10500L, loaded.getLastDeathGameTime());
 
-        // clear() resets event rate limits along with dialogue and reputation state
+        // clear() resets event, artifact, death, dialogue, and reputation state
         loaded.clear();
         assertEquals(-1L, loaded.getLastEventGameTime());
         assertTrue(loaded.getEventHistory1h().isEmpty());
+        assertEquals(-1L, loaded.getLastArtifactGameTime());
+        assertEquals("none", loaded.getLastArtifactType());
+        assertTrue(loaded.getArtifactHistory1h().isEmpty());
+        assertEquals(-1L, loaded.getLastDeathGameTime());
         assertEquals(-1L, loaded.getLastRepChangeGameTime());
         assertEquals(0, loaded.getMessagesSinceRepChange());
 
@@ -275,6 +433,10 @@ public class TbsAiTests {
         assertEquals(0, legacyLoaded.getMessagesSinceRepChange());
         assertEquals(-1L, legacyLoaded.getLastEventGameTime());
         assertTrue(legacyLoaded.getEventHistory1h().isEmpty());
+        assertEquals(-1L, legacyLoaded.getLastArtifactGameTime());
+        assertEquals("none", legacyLoaded.getLastArtifactType());
+        assertTrue(legacyLoaded.getArtifactHistory1h().isEmpty());
+        assertEquals(-1L, legacyLoaded.getLastDeathGameTime());
     }
 
     @Test
@@ -289,20 +451,20 @@ public class TbsAiTests {
         assertNotEquals("llama-3.3-70b-versatile", ProviderType.GROQ.getDefaultModel());
         assertNotEquals("meta/llama-3.3-70b-instruct", ProviderType.NVIDIA_NIM.getDefaultModel());
 
-        LlmClient gemini = LlmManager.createClient(ProviderType.GEMINI, "k", "http://ignored", "", 0.9, 300);
+        LlmClient gemini = LlmManager.createClient(ProviderType.GEMINI, "k", "http://ignored", "", 300);
         HttpLlmClient geminiHttp = assertInstanceOf(HttpLlmClient.class, gemini);
         assertSame(GeminiDialect.INSTANCE, geminiHttp.getDialect());
         assertEquals(ProviderType.GEMINI.getDefaultBaseUrl(), geminiHttp.getBaseUrl());
 
         for (ProviderType preset : List.of(ProviderType.CHATGPT, ProviderType.GROQ, ProviderType.DEEPSEEK, ProviderType.NVIDIA_NIM)) {
             HttpLlmClient client = assertInstanceOf(HttpLlmClient.class,
-                    LlmManager.createClient(preset, "k", "http://ignored", "", 0.9, 300));
+                    LlmManager.createClient(preset, "k", "http://ignored", "", 300));
             assertSame(OpenAiDialect.INSTANCE, client.getDialect());
             assertEquals(preset.getDefaultBaseUrl(), client.getBaseUrl());
         }
 
         HttpLlmClient custom = assertInstanceOf(HttpLlmClient.class,
-                LlmManager.createClient(ProviderType.OPENAI_COMPATIBLE, "k", "http://localhost:11434", "llama3", 0.9, 300));
+                LlmManager.createClient(ProviderType.OPENAI_COMPATIBLE, "k", "http://localhost:11434", "llama3", 300));
         assertSame(OpenAiDialect.INSTANCE, custom.getDialect());
         assertEquals("http://localhost:11434/v1", custom.getBaseUrl());
         assertEquals("llama3", custom.getModel());
@@ -329,28 +491,34 @@ public class TbsAiTests {
 
     @Test
     void testResettableConfigDefaultsBoundsAndSanitization() {
-        assertEquals(0.9, TbsAiConfig.TEMPERATURE.getDefault(), 1e-9);
         assertEquals(300, TbsAiConfig.MAX_TOKENS.getDefault());
+        assertEquals(800, TbsAiConfig.ARTIFACT_MAX_TOKENS.getDefault());
         assertEquals(true, TbsAiConfig.EVENTS_ENABLED.getDefault());
-        assertEquals(25, TbsAiConfig.EVENT_CHANCE.getDefault());
         assertEquals(4, TbsAiConfig.EVENT_COOLDOWN_MINUTES.getDefault());
         assertEquals(20, TbsAiConfig.MAX_EVENTS_PER_HOUR.getDefault());
-        assertEquals(30, TbsAiConfig.CAVE_SOUND_CHANCE.getDefault());
-        assertEquals(true, TbsAiConfig.RESPECT_NATIVE_RESPONSES.getDefault());
-        assertEquals(true, TbsAiConfig.MEMORY_ENABLED.getDefault());
-        assertEquals(50, TbsAiConfig.SUMMARY_EVERY.getDefault());
+        assertEquals(true, TbsAiConfig.ARTIFACTS_ENABLED.getDefault());
+        assertEquals(5, TbsAiConfig.ARTIFACT_COOLDOWN_MINUTES.getDefault());
+        assertEquals(10, TbsAiConfig.MAX_ARTIFACTS_PER_HOUR.getDefault());
         assertEquals("", TbsAiConfig.SYSTEM_PROMPT_OVERRIDE.getDefault());
 
+        // Built-in defaults for removed config keys
+        assertEquals(30, TbsAiConfig.DEFAULT_CAVE_SOUND_CHANCE);
+        assertTrue(TbsAiConfig.DEFAULT_RESPECT_NATIVE_RESPONSES);
+        assertTrue(TbsAiConfig.DEFAULT_MEMORY_ENABLED);
+        assertEquals(50, TbsAiConfig.DEFAULT_SUMMARY_EVERY);
+
+        assertEquals(1024, TbsAiConfig.clampMaxTokens(9999));
+        assertEquals(64, TbsAiConfig.clampMaxTokens(10));
+        assertEquals(4096, TbsAiConfig.clampArtifactMaxTokens(99999));
+        assertEquals(256, TbsAiConfig.clampArtifactMaxTokens(10));
         assertEquals(1440, TbsAiConfig.clampEventCooldownMinutes(9999));
         assertEquals(0, TbsAiConfig.clampEventCooldownMinutes(-10));
         assertEquals(1000, TbsAiConfig.clampMaxEventsPerHour(5000));
         assertEquals(1, TbsAiConfig.clampMaxEventsPerHour(0));
-        assertEquals(500, TbsAiConfig.clampSummaryEvery(999));
-        assertEquals(5, TbsAiConfig.clampSummaryEvery(1));
-
-        assertEquals(TbsAiConfig.DEFAULT_TEMPERATURE, TbsAiConfig.clampTemperature(Double.NaN), 1e-9);
-        assertEquals(TbsAiConfig.MAX_TEMPERATURE, TbsAiConfig.clampTemperature(Double.POSITIVE_INFINITY), 1e-9);
-        assertEquals(TbsAiConfig.MIN_TEMPERATURE, TbsAiConfig.clampTemperature(Double.NEGATIVE_INFINITY), 1e-9);
+        assertEquals(1440, TbsAiConfig.clampArtifactCooldownMinutes(9999));
+        assertEquals(0, TbsAiConfig.clampArtifactCooldownMinutes(-5));
+        assertEquals(1000, TbsAiConfig.clampMaxArtifactsPerHour(5000));
+        assertEquals(1, TbsAiConfig.clampMaxArtifactsPerHour(0));
 
         String unsavedKey = "AIza+Secret/Key=1234";
         String rawErr = "GET https://example/models?key=AIza%2BSecret%2FKey%3D1234 and key=AIza%2bSecret%2fKey%3d1234 failed for " + unsavedKey;

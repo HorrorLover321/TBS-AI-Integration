@@ -80,7 +80,6 @@ public final class OpenAiDialect implements ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String systemPrompt,
             String userPrompt,
@@ -89,7 +88,6 @@ public final class OpenAiDialect implements ProviderDialect {
     ) {
         JsonObject root = new JsonObject();
         root.addProperty("model", model);
-        root.addProperty("temperature", temperature);
         root.addProperty("max_tokens", maxTokens);
 
         if (allowStructuredOutput) {
@@ -129,14 +127,12 @@ public final class OpenAiDialect implements ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String summaryPrompt,
             Duration timeout
     ) {
         JsonObject root = new JsonObject();
         root.addProperty("model", model);
-        root.addProperty("temperature", temperature);
         root.addProperty("max_tokens", maxTokens);
 
         JsonArray messages = new JsonArray();

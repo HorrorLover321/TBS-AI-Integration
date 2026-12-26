@@ -6,6 +6,7 @@ import net.tbsai.TbsAiMod;
 import net.tbsai.config.TbsAiConfig;
 import net.tbsai.llm.LlmClient;
 import net.tbsai.llm.LlmResponse;
+import net.tbsai.llm.NullArtifact;
 import net.tbsai.memory.MemoryEntry;
 import net.tbsai.memory.TbsAiMemoryData;
 import net.tbsai.tbs.NullContract;
@@ -25,8 +26,8 @@ import java.util.function.Supplier;
 /**
  * Deep in-process chat turn orchestrator owning the full lifecycle of player-to-Null turns:
  * input filtering, native TBS priority, per-player in-flight/pending serialization, world-state
- * and rolling-summary prompt assembly, tick scheduling, persisted event and reputation rate limits,
- * failure fallbacks, and logout/shutdown cleanup.
+ * and rolling-summary prompt assembly, tick scheduling, persisted event/artifact/reputation rate limits,
+ * failure fallbacks, death tracking, and logout/shutdown cleanup.
  */
 public final class ChatTurnOrchestrator {
 
@@ -40,6 +41,10 @@ public final class ChatTurnOrchestrator {
     public static final int MAX_REPLY_DELAY_MS = 8000;
     public static final int LINE_SPACING_TICKS = 24;
     public static final int EVENT_AFTER_LAST_LINE_TICKS = 20;
+    public static final int MIN_SUBTLE_ARTIFACT_DELAY_TICKS = 80;   // 4s (actionbar, fake_advancement)
+    public static final int MAX_SUBTLE_ARTIFACT_DELAY_TICKS = 160;  // 8s
+    public static final int MIN_WORLD_ARTIFACT_DELAY_TICKS = 200;   // 10s (sign, book, system_popup)
+    public static final int MAX_WORLD_ARTIFACT_DELAY_TICKS = 500;   // 25s
     private static final int MAX_SUPERSEDED_PER_PLAYER = 40;
 
     private static final class ScheduledTask {
@@ -87,6 +92,13 @@ public final class ChatTurnOrchestrator {
         this.settingsSupplier = Objects.requireNonNull(settingsSupplier, "settingsSupplier");
         this.clockMs = Objects.requireNonNull(clockMs, "clockMs");
         this.random = Objects.requireNonNull(random, "random");
+    }
+
+    public void onPlayerDeath(UUID playerId, long gameTime) {
+        if (playerId == null) {
+            return;
+        }
+        world.getMemory(playerId).markPlayerDied(gameTime);
     }
 
     public void onPlayerChat(UUID playerId, String rawText, long gameTime) {
@@ -146,12 +158,14 @@ public final class ChatTurnOrchestrator {
             return;
         }
 
+        boolean artifactAllowed = canCreateArtifact(memoryData, snapshot.gameTime(), settings);
+        int requestMaxTokens = artifactAllowed ? settings.artifactMaxTokens() : settings.maxTokens();
         int delayMs = sampleReplyDelayMs(random);
-        String userPrompt = buildUserPrompt(snapshot, message, memoryData, settings.memoryEnabled());
+        String userPrompt = buildUserPrompt(snapshot, message, memoryData, settings.memoryEnabled(), artifactAllowed);
         String systemPrompt = NullContract.buildSystemPrompt(settings.systemPromptOverride());
 
         try {
-            llmClientSupplier.get().generate(systemPrompt, userPrompt)
+            llmClientSupplier.get().generate(systemPrompt, userPrompt, requestMaxTokens)
                     .whenComplete((response, throwable) -> world.executeOnServerThread(() -> {
                         try {
                             if (throwable != null) {
@@ -258,18 +272,27 @@ public final class ChatTurnOrchestrator {
 
         // Schedule optional catalog event 20 ticks after the last line
         String eventId = response.event();
+        boolean scheduledEvent = false;
         if (eventId != null && NullContract.isValidEventId(eventId)) {
+            scheduledEvent = true;
             int eventDelay = baseTicks + lastLineDelay + EVENT_AFTER_LAST_LINE_TICKS;
             scheduleTask(playerId, eventDelay, () -> {
                 if (!world.isPlayerActive(playerId)) {
                     return;
                 }
-                OrchestratorSettings currentSettings = settingsSupplier.get();
-                if (random.nextInt(100) < currentSettings.eventChance()) {
-                    tryExecuteEvent(playerId, world.getCurrentGameTime(playerId), eventId, false);
-                } else if (currentSettings.debugLogging()) {
-                    TbsAiMod.LOGGER.debug("Event {} skipped due to chance check for player {}", eventId, playerName);
+                tryExecuteEvent(playerId, world.getCurrentGameTime(playerId), eventId, false);
+            });
+        }
+
+        // Schedule optional delayed contextual artifact (mutually exclusive with an event on the same turn)
+        NullArtifact artifact = response.artifact();
+        if (!scheduledEvent && artifact != null) {
+            int artifactDelay = baseTicks + lastLineDelay + sampleArtifactDelayTicks(artifact.type(), random);
+            scheduleTask(playerId, artifactDelay, () -> {
+                if (!world.isPlayerActive(playerId)) {
+                    return;
                 }
+                tryExecuteArtifact(playerId, world.getCurrentGameTime(playerId), artifact, false);
             });
         }
     }
@@ -390,6 +413,38 @@ public final class ChatTurnOrchestrator {
         return outcome;
     }
 
+    public ArtifactOutcome tryExecuteArtifact(UUID playerId, long gameTime, NullArtifact artifact, boolean bypassRateLimits) {
+        if (artifact == null) {
+            return ArtifactOutcome.INVALID;
+        }
+
+        OrchestratorSettings settings = settingsSupplier.get();
+        TbsAiMemoryData memoryData = world.getMemory(playerId);
+
+        if (!bypassRateLimits) {
+            if (!settings.artifactsEnabled()) {
+                return ArtifactOutcome.ARTIFACTS_DISABLED;
+            }
+            if (!canCreateArtifact(memoryData, gameTime, settings)) {
+                if (settings.debugLogging()) {
+                    TbsAiMod.LOGGER.debug("Artifact {} rate-limited or on cooldown for player {}", artifact.type().id(), playerId);
+                }
+                return ArtifactOutcome.RATE_LIMITED;
+            }
+        }
+
+        ArtifactOutcome outcome = world.executeArtifact(playerId, artifact);
+        if (outcome == ArtifactOutcome.EXECUTED) {
+            memoryData.recordArtifactExecution(artifact.type().id(), gameTime, !bypassRateLimits);
+            if (settings.debugLogging()) {
+                TbsAiMod.LOGGER.debug("Successfully executed artifact {} for player {}", artifact.type().id(), playerId);
+            }
+        } else if (outcome == ArtifactOutcome.CANNOT_EXECUTE && settings.debugLogging()) {
+            TbsAiMod.LOGGER.debug("Artifact {} cannot execute for player {}", artifact.type().id(), playerId);
+        }
+        return outcome;
+    }
+
     public void onServerTick() {
         List<Runnable> readyToRun = new ArrayList<>();
         synchronized (scheduledTasks) {
@@ -470,8 +525,30 @@ public final class ChatTurnOrchestrator {
         return memoryData.countEventsInRollingHour(currentGameTime) < settings.maxEventsPerHour();
     }
 
+    public static boolean canCreateArtifact(TbsAiMemoryData memoryData, long currentGameTime, OrchestratorSettings settings) {
+        if (memoryData == null || settings == null || !settings.artifactsEnabled()) {
+            return false;
+        }
+        long cooldownTicks = (long) settings.artifactCooldownMinutes() * 60L * 20L;
+        long lastTime = memoryData.getLastArtifactGameTime();
+        if (lastTime >= 0L && currentGameTime >= lastTime && (currentGameTime - lastTime) < cooldownTicks) {
+            return false;
+        }
+        return memoryData.countArtifactsInRollingHour(currentGameTime) < settings.maxArtifactsPerHour();
+    }
+
+    public static boolean isRecentDeath(TbsAiMemoryData memoryData, long currentGameTime) {
+        if (memoryData == null) {
+            return false;
+        }
+        long lastDeath = memoryData.getLastDeathGameTime();
+        return lastDeath >= 0L
+                && currentGameTime >= lastDeath
+                && (currentGameTime - lastDeath) <= NullContract.RECENT_DEATH_WINDOW_TICKS;
+    }
+
     public static String buildUserPrompt(PlayerWorldSnapshot snapshot, String currentMessage, TbsAiMemoryData memoryData) {
-        return buildUserPrompt(snapshot, currentMessage, memoryData, true);
+        return buildUserPrompt(snapshot, currentMessage, memoryData, true, true);
     }
 
     public static String buildUserPrompt(
@@ -480,6 +557,16 @@ public final class ChatTurnOrchestrator {
             TbsAiMemoryData memoryData,
             boolean includeMemory
     ) {
+        return buildUserPrompt(snapshot, currentMessage, memoryData, includeMemory, true);
+    }
+
+    public static String buildUserPrompt(
+            PlayerWorldSnapshot snapshot,
+            String currentMessage,
+            TbsAiMemoryData memoryData,
+            boolean includeMemory,
+            boolean canCreateArtifact
+    ) {
         StringBuilder sb = new StringBuilder();
 
         JsonObject worldState = new JsonObject();
@@ -487,6 +574,9 @@ public final class ChatTurnOrchestrator {
         worldState.addProperty("reputation", snapshot.reputationTier());
         worldState.addProperty("reputation_score", NullContract.clampReputationScore(snapshot.reputationScore()));
         worldState.addProperty("can_change_reputation", canChangeReputation(memoryData, snapshot.gameTime()));
+        if (!canCreateArtifact) {
+            worldState.addProperty("can_create_artifact", false);
+        }
 
         long day = snapshot.dayTime() / 24000L;
         long timeOfDay = Math.floorMod(snapshot.dayTime(), 24000L);
@@ -506,6 +596,37 @@ public final class ChatTurnOrchestrator {
         worldState.addProperty("health", Math.round(snapshot.health() * 10.0) / 10.0);
         worldState.addProperty("food", snapshot.food());
         worldState.addProperty("biome", snapshot.biome());
+        worldState.addProperty("y", snapshot.y());
+        if (snapshot.inCave()) {
+            worldState.addProperty("in_cave", true);
+        }
+        worldState.addProperty("light", Math.max(0, Math.min(15, snapshot.light())));
+
+        String weather = snapshot.weather();
+        if (weather != null && !weather.isBlank() && !"clear".equalsIgnoreCase(weather) && !snapshot.inCave()) {
+            worldState.addProperty("weather", weather);
+        }
+
+        if (snapshot.mainHand() != null && !snapshot.mainHand().isBlank()) {
+            worldState.addProperty("main_hand", snapshot.mainHand());
+        }
+        if (snapshot.offHand() != null && !snapshot.offHand().isBlank()) {
+            worldState.addProperty("off_hand", snapshot.offHand());
+        }
+        if (!snapshot.effects().isEmpty()) {
+            JsonArray effectsArr = new JsonArray();
+            for (String effect : snapshot.effects()) {
+                if (effect != null && !effect.isBlank()) {
+                    effectsArr.add(effect);
+                }
+            }
+            if (!effectsArr.isEmpty()) {
+                worldState.add("effects", effectsArr);
+            }
+        }
+        if (snapshot.diedRecently() || isRecentDeath(memoryData, snapshot.gameTime())) {
+            worldState.addProperty("died_recently", true);
+        }
 
         JsonArray eventsArr = new JsonArray();
         List<String> recentEvents = memoryData.getRecentEvents();
@@ -560,6 +681,15 @@ public final class ChatTurnOrchestrator {
 
     public static int sampleReplyDelayMs(Random random) {
         return MIN_REPLY_DELAY_MS + random.nextInt(MAX_REPLY_DELAY_MS - MIN_REPLY_DELAY_MS + 1);
+    }
+
+    public static int sampleArtifactDelayTicks(NullArtifact.Type type, Random random) {
+        if (type != null && type.isSubtle()) {
+            return MIN_SUBTLE_ARTIFACT_DELAY_TICKS
+                    + random.nextInt(MAX_SUBTLE_ARTIFACT_DELAY_TICKS - MIN_SUBTLE_ARTIFACT_DELAY_TICKS + 1);
+        }
+        return MIN_WORLD_ARTIFACT_DELAY_TICKS
+                + random.nextInt(MAX_WORLD_ARTIFACT_DELAY_TICKS - MIN_WORLD_ARTIFACT_DELAY_TICKS + 1);
     }
 
     public static int computeRemainingTicks(long sentAtMs, long delayMs, long nowMs) {

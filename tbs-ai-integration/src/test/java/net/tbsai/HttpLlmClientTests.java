@@ -55,7 +55,7 @@ public class HttpLlmClientTests {
     }
 
     @Test
-    void testOpenAiGenerateRetriesWithoutResponseFormatAndParsesContract() throws Exception {
+    void testOpenAiGenerateRetriesWithoutResponseFormatAndSupportsMaxTokensOverride() throws Exception {
         List<JsonObject> capturedBodies = new CopyOnWriteArrayList<>();
         List<String> authHeaders = new CopyOnWriteArrayList<>();
         AtomicInteger calls = new AtomicInteger();
@@ -81,12 +81,15 @@ public class HttpLlmClientTests {
             }
         });
 
-        HttpLlmClient client = new HttpLlmClient(OpenAiDialect.INSTANCE, "sk-test-secret", baseUrl, "nim-model", 0.7, 256, 0L);
-        LlmResponse resp = client.generate("SYS", "USR").get();
+        HttpLlmClient client = new HttpLlmClient(OpenAiDialect.INSTANCE, "sk-test-secret", baseUrl, "nim-model", 256, 0L);
+        LlmResponse resp = client.generate("SYS", "USR", 900).get();
 
         assertEquals(2, calls.get());
         assertTrue(capturedBodies.get(0).has("response_format"), "First attempt must include response_format");
         assertFalse(capturedBodies.get(1).has("response_format"), "Fallback retry must omit response_format");
+        assertFalse(capturedBodies.get(0).has("temperature"), "Temperature must be omitted from requests");
+        assertEquals(900, capturedBodies.get(0).get("max_tokens").getAsInt(), "Artifact maxTokens override must be sent");
+        assertEquals(900, capturedBodies.get(1).get("max_tokens").getAsInt(), "Retry must preserve maxTokens override");
         assertEquals("Bearer sk-test-secret", authHeaders.get(0));
         assertEquals(200, resp.httpStatusCode());
         assertEquals(List.of("I see you."), resp.messages());
@@ -108,7 +111,7 @@ public class HttpLlmClientTests {
                 {"data":[{"id":"z-model"},{"id":"a-model"},{"id":"m-model"}]}
                 """));
 
-        HttpLlmClient client = new HttpLlmClient(OpenAiDialect.INSTANCE, "sk-retry-key", baseUrl, "gpt-4o-mini", 0.9, 300, 5L);
+        HttpLlmClient client = new HttpLlmClient(OpenAiDialect.INSTANCE, "sk-retry-key", baseUrl, "gpt-4o-mini", 300, 5L);
         assertEquals("Summary text", client.summarize("summarize please").get());
         assertEquals(2, chatCalls.get());
 
@@ -135,7 +138,7 @@ public class HttpLlmClientTests {
                             "content": {
                               "parts": [
                                 {"text": "{\\"messages\\":[\\"I see you\\"],"},
-                                {"text": "\\"event\\":null,\\"reputation_change\\":0}"}
+                                {"text": "\\"event\\":null,\\"reputation_change\\":0,\\"artifact\\":null}"}
                               ]
                             }
                           }]
@@ -159,7 +162,6 @@ public class HttpLlmClientTests {
                 "AIzaTestKey1234",
                 baseUrl + "/v1beta",
                 "gemini-test",
-                0.8,
                 200,
                 5L
         );
@@ -170,12 +172,17 @@ public class HttpLlmClientTests {
         assertEquals(200, probe.httpStatusCode());
         assertEquals(List.of("I see you"), probe.messages());
 
-        // Verify canonical probe includes reputation_change for Gemini just like OpenAI
+        JsonObject genConfig = bodies.get(0).getAsJsonObject("generationConfig");
+        assertFalse(genConfig.has("temperature"), "Temperature must be omitted from Gemini generationConfig");
+        assertEquals(200, genConfig.get("maxOutputTokens").getAsInt());
+
+        // Verify canonical probe includes reputation_change and artifact
         String probeUserText = bodies.get(0)
                 .getAsJsonArray("contents").get(0).getAsJsonObject()
                 .getAsJsonArray("parts").get(0).getAsJsonObject()
                 .get("text").getAsString();
         assertTrue(probeUserText.contains("\"reputation_change\": 0"));
+        assertTrue(probeUserText.contains("\"artifact\": null"));
 
         List<String> models = client.scanModels().get();
         assertEquals(List.of("gemini-2.0-flash", "gemini-2.5-pro"), models);
@@ -193,7 +200,6 @@ public class HttpLlmClientTests {
                 secretKey,
                 baseUrl + "/v1beta",
                 "gemini-test",
-                0.9,
                 300,
                 0L
         );
@@ -205,7 +211,7 @@ public class HttpLlmClientTests {
         assertTrue(msg.contains("***"));
 
         HttpLlmClient missingKeyClient = new HttpLlmClient(
-                GeminiDialect.INSTANCE, "", baseUrl + "/v1beta", "gemini-test", 0.9, 300, 0L
+                GeminiDialect.INSTANCE, "", baseUrl + "/v1beta", "gemini-test", 300, 0L
         );
         ExecutionException missingErr = assertThrows(ExecutionException.class, () -> missingKeyClient.scanModels().get());
         assertInstanceOf(IllegalStateException.class, missingErr.getCause());
@@ -252,23 +258,23 @@ public class HttpLlmClientTests {
                         """)
         );
 
-        HttpLlmClient htmlClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/html", "m", 0.9, 300, 0L);
+        HttpLlmClient htmlClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/html", "m", 300, 0L);
         assertThrows(ExecutionException.class, () -> htmlClient.testConnection().get());
 
-        HttpLlmClient errClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/errjson", "m", 0.9, 300, 0L);
+        HttpLlmClient errClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/errjson", "m", 300, 0L);
         ExecutionException errEx = assertThrows(ExecutionException.class, () -> errClient.testConnection().get());
         assertTrue(errEx.getCause().getMessage().contains("quota exceeded"));
 
-        HttpLlmClient nullClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/nullcontent", "m", 0.9, 300, 0L);
+        HttpLlmClient nullClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/nullcontent", "m", 300, 0L);
         ExecutionException nullEx = assertThrows(ExecutionException.class, () -> nullClient.testConnection().get());
         assertTrue(nullEx.getCause().getMessage().toLowerCase().contains("reasoning"));
 
-        HttpLlmClient truncatedClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/truncated", "m", 0.9, 300, 0L);
+        HttpLlmClient truncatedClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/truncated", "m", 300, 0L);
         assertThrows(ExecutionException.class, () -> truncatedClient.testConnection().get());
     }
 
     @Test
-    void testGeminiThinkingConfigAndThoughtPartFilteringAndFallback() throws Exception {
+    void testGeminiThinkingConfigAndThoughtPartFilteringAndMaxTokensOverride() throws Exception {
         List<JsonObject> capturedBodies = new CopyOnWriteArrayList<>();
         AtomicInteger calls = new AtomicInteger();
 
@@ -295,20 +301,22 @@ public class HttpLlmClientTests {
         });
 
         HttpLlmClient client = new HttpLlmClient(
-                GeminiDialect.INSTANCE, "AIzaKey1234", baseUrl + "/v1beta", "gemini-3.5-flash", Double.NaN, 300, 0L
+                GeminiDialect.INSTANCE, "AIzaKey1234", baseUrl + "/v1beta", "gemini-3.5-flash", 300, 0L
         );
 
-        LlmResponse resp = client.generate("SYS", "USR").get();
+        LlmResponse resp = client.generate("SYS", "USR", 1024).get();
         assertEquals(2, calls.get());
 
         JsonObject firstGenConfig = capturedBodies.get(0).getAsJsonObject("generationConfig");
         assertTrue(firstGenConfig.has("thinkingConfig"), "Gemini 3.5 flash should send thinkingConfig");
         assertEquals("MINIMAL", firstGenConfig.getAsJsonObject("thinkingConfig").get("thinkingLevel").getAsString());
-        assertTrue(Double.isFinite(firstGenConfig.get("temperature").getAsDouble()), "NaN temperature must never be sent");
+        assertFalse(firstGenConfig.has("temperature"));
+        assertEquals(1024, firstGenConfig.get("maxOutputTokens").getAsInt());
 
         JsonObject retryGenConfig = capturedBodies.get(1).getAsJsonObject("generationConfig");
         assertFalse(retryGenConfig.has("thinkingConfig"), "Fallback retry must omit thinkingConfig");
         assertEquals("application/json", retryGenConfig.get("responseMimeType").getAsString());
+        assertEquals(1024, retryGenConfig.get("maxOutputTokens").getAsInt());
 
         assertEquals(List.of("I see you"), resp.messages());
         assertEquals("null_scare", resp.event());
@@ -335,7 +343,7 @@ public class HttpLlmClientTests {
                 {"choices":[{"message":{"content":"{\\"messages\\":[\\"I see you\\"],\\"event\\":null,\\"reputation_change\\":0}"}}]}
                 """));
 
-        HttpLlmClient openAiClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/old", "valid-model", 0.9, 300, 0L);
+        HttpLlmClient openAiClient = new HttpLlmClient(OpenAiDialect.INSTANCE, "k", baseUrl + "/old", "valid-model", 300, 0L);
         assertEquals(List.of("alpha-model", "valid-model"), openAiClient.scanModels().get());
         LlmResponse redirectedResp = openAiClient.testConnection().get();
         assertEquals(List.of("I see you"), redirectedResp.messages());
@@ -349,7 +357,7 @@ public class HttpLlmClientTests {
                 }
                 """));
         HttpLlmClient geminiClient = new HttpLlmClient(
-                GeminiDialect.INSTANCE, "AIzaKey1234", baseUrl + "/v1beta", "gemini-ok", 0.9, 300, 0L
+                GeminiDialect.INSTANCE, "AIzaKey1234", baseUrl + "/v1beta", "gemini-ok", 300, 0L
         );
         assertEquals(List.of("gemini-ok"), geminiClient.scanModels().get());
     }

@@ -28,20 +28,18 @@ public final class ConfigDraftSession {
 
     @FunctionalInterface
     public interface ClientFactory {
-        LlmClient create(ProviderType provider, String apiKey, String baseUrl, String model, double temperature, int maxTokens);
+        LlmClient create(ProviderType provider, String apiKey, String baseUrl, String model, int maxTokens);
     }
 
     public enum ResettableField {
-        TEMPERATURE,
         MAX_TOKENS,
+        ARTIFACT_MAX_TOKENS,
         EVENTS_ENABLED,
-        EVENT_CHANCE,
         EVENT_COOLDOWN_MINUTES,
         MAX_EVENTS_PER_HOUR,
-        CAVE_SOUND_CHANCE,
-        RESPECT_NATIVE_RESPONSES,
-        MEMORY_ENABLED,
-        SUMMARY_EVERY,
+        ARTIFACTS_ENABLED,
+        ARTIFACT_COOLDOWN_MINUTES,
+        MAX_ARTIFACTS_PER_HOUR,
         SYSTEM_PROMPT_OVERRIDE
     }
 
@@ -50,16 +48,14 @@ public final class ConfigDraftSession {
             String apiKey,
             String baseUrl,
             String model,
-            double temperature,
             int maxTokens,
+            int artifactMaxTokens,
             boolean eventsEnabled,
-            int eventChance,
             int eventCooldownMinutes,
             int maxEventsPerHour,
-            int caveSoundChance,
-            boolean respectNativeResponses,
-            boolean memoryEnabled,
-            int summaryEvery,
+            boolean artifactsEnabled,
+            int artifactCooldownMinutes,
+            int maxArtifactsPerHour,
             String systemPromptOverride
     ) {
         public static ConfigValues defaults() {
@@ -68,16 +64,14 @@ public final class ConfigDraftSession {
                     TbsAiConfig.DEFAULT_API_KEY,
                     TbsAiConfig.DEFAULT_BASE_URL,
                     TbsAiConfig.DEFAULT_MODEL,
-                    TbsAiConfig.DEFAULT_TEMPERATURE,
                     TbsAiConfig.DEFAULT_MAX_TOKENS,
+                    TbsAiConfig.DEFAULT_ARTIFACT_MAX_TOKENS,
                     TbsAiConfig.DEFAULT_EVENTS_ENABLED,
-                    TbsAiConfig.DEFAULT_EVENT_CHANCE,
                     TbsAiConfig.DEFAULT_EVENT_COOLDOWN_MINUTES,
                     TbsAiConfig.DEFAULT_MAX_EVENTS_PER_HOUR,
-                    TbsAiConfig.DEFAULT_CAVE_SOUND_CHANCE,
-                    TbsAiConfig.DEFAULT_RESPECT_NATIVE_RESPONSES,
-                    TbsAiConfig.DEFAULT_MEMORY_ENABLED,
-                    TbsAiConfig.DEFAULT_SUMMARY_EVERY,
+                    TbsAiConfig.DEFAULT_ARTIFACTS_ENABLED,
+                    TbsAiConfig.DEFAULT_ARTIFACT_COOLDOWN_MINUTES,
+                    TbsAiConfig.DEFAULT_MAX_ARTIFACTS_PER_HOUR,
                     TbsAiConfig.DEFAULT_SYSTEM_PROMPT_OVERRIDE
             );
         }
@@ -88,16 +82,14 @@ public final class ConfigDraftSession {
                     TbsAiConfig.API_KEY.get(),
                     TbsAiConfig.BASE_URL.get(),
                     TbsAiConfig.MODEL.get(),
-                    TbsAiConfig.TEMPERATURE.get(),
                     TbsAiConfig.MAX_TOKENS.get(),
+                    TbsAiConfig.ARTIFACT_MAX_TOKENS.get(),
                     TbsAiConfig.EVENTS_ENABLED.get(),
-                    TbsAiConfig.EVENT_CHANCE.get(),
                     TbsAiConfig.EVENT_COOLDOWN_MINUTES.get(),
                     TbsAiConfig.MAX_EVENTS_PER_HOUR.get(),
-                    TbsAiConfig.CAVE_SOUND_CHANCE.get(),
-                    TbsAiConfig.RESPECT_NATIVE_RESPONSES.get(),
-                    TbsAiConfig.MEMORY_ENABLED.get(),
-                    TbsAiConfig.SUMMARY_EVERY.get(),
+                    TbsAiConfig.ARTIFACTS_ENABLED.get(),
+                    TbsAiConfig.ARTIFACT_COOLDOWN_MINUTES.get(),
+                    TbsAiConfig.MAX_ARTIFACTS_PER_HOUR.get(),
                     TbsAiConfig.SYSTEM_PROMPT_OVERRIDE.get()
             );
         }
@@ -107,16 +99,14 @@ public final class ConfigDraftSession {
             TbsAiConfig.API_KEY.set(apiKey);
             TbsAiConfig.BASE_URL.set(baseUrl);
             TbsAiConfig.MODEL.set(model);
-            TbsAiConfig.TEMPERATURE.set(temperature);
             TbsAiConfig.MAX_TOKENS.set(maxTokens);
+            TbsAiConfig.ARTIFACT_MAX_TOKENS.set(artifactMaxTokens);
             TbsAiConfig.EVENTS_ENABLED.set(eventsEnabled);
-            TbsAiConfig.EVENT_CHANCE.set(eventChance);
             TbsAiConfig.EVENT_COOLDOWN_MINUTES.set(eventCooldownMinutes);
             TbsAiConfig.MAX_EVENTS_PER_HOUR.set(maxEventsPerHour);
-            TbsAiConfig.CAVE_SOUND_CHANCE.set(caveSoundChance);
-            TbsAiConfig.RESPECT_NATIVE_RESPONSES.set(respectNativeResponses);
-            TbsAiConfig.MEMORY_ENABLED.set(memoryEnabled);
-            TbsAiConfig.SUMMARY_EVERY.set(summaryEvery);
+            TbsAiConfig.ARTIFACTS_ENABLED.set(artifactsEnabled);
+            TbsAiConfig.ARTIFACT_COOLDOWN_MINUTES.set(artifactCooldownMinutes);
+            TbsAiConfig.MAX_ARTIFACTS_PER_HOUR.set(maxArtifactsPerHour);
             TbsAiConfig.SYSTEM_PROMPT_OVERRIDE.set(systemPromptOverride);
             TbsAiConfig.SPEC.save();
             LlmManager.recreateClient();
@@ -195,16 +185,14 @@ public final class ConfigDraftSession {
     private String baseUrl;
     private String customBaseUrl;
     private String model;
-    private String temperatureText;
     private String maxTokensText;
+    private String artifactMaxTokensText;
     private boolean eventsEnabled;
-    private String eventChanceText;
     private String eventCooldownText;
     private String maxEventsPerHourText;
-    private String caveSoundChanceText;
-    private boolean respectNativeResponses;
-    private boolean memoryEnabled;
-    private String summaryEveryText;
+    private boolean artifactsEnabled;
+    private String artifactCooldownText;
+    private String maxArtifactsPerHourText;
     private String systemPromptOverride;
 
     public static ConfigDraftSession fromActiveConfig() {
@@ -223,16 +211,14 @@ public final class ConfigDraftSession {
                 ? this.customBaseUrl
                 : this.selectedProvider.getDefaultBaseUrl();
         this.model = nonNull(initial.model());
-        this.temperatureText = String.valueOf(initial.temperature());
         this.maxTokensText = String.valueOf(initial.maxTokens());
+        this.artifactMaxTokensText = String.valueOf(initial.artifactMaxTokens());
         this.eventsEnabled = initial.eventsEnabled();
-        this.eventChanceText = String.valueOf(initial.eventChance());
         this.eventCooldownText = String.valueOf(initial.eventCooldownMinutes());
         this.maxEventsPerHourText = String.valueOf(initial.maxEventsPerHour());
-        this.caveSoundChanceText = String.valueOf(initial.caveSoundChance());
-        this.respectNativeResponses = initial.respectNativeResponses();
-        this.memoryEnabled = initial.memoryEnabled();
-        this.summaryEveryText = String.valueOf(initial.summaryEvery());
+        this.artifactsEnabled = initial.artifactsEnabled();
+        this.artifactCooldownText = String.valueOf(initial.artifactCooldownMinutes());
+        this.maxArtifactsPerHourText = String.valueOf(initial.maxArtifactsPerHour());
         this.systemPromptOverride = nonNull(initial.systemPromptOverride());
     }
 
@@ -302,13 +288,12 @@ public final class ConfigDraftSession {
 
     public String getTextValue(ResettableField field) {
         return switch (field) {
-            case TEMPERATURE -> temperatureText;
             case MAX_TOKENS -> maxTokensText;
-            case EVENT_CHANCE -> eventChanceText;
+            case ARTIFACT_MAX_TOKENS -> artifactMaxTokensText;
             case EVENT_COOLDOWN_MINUTES -> eventCooldownText;
             case MAX_EVENTS_PER_HOUR -> maxEventsPerHourText;
-            case CAVE_SOUND_CHANCE -> caveSoundChanceText;
-            case SUMMARY_EVERY -> summaryEveryText;
+            case ARTIFACT_COOLDOWN_MINUTES -> artifactCooldownText;
+            case MAX_ARTIFACTS_PER_HOUR -> maxArtifactsPerHourText;
             case SYSTEM_PROMPT_OVERRIDE -> systemPromptOverride;
             default -> throw new IllegalArgumentException("Not a text field: " + field);
         };
@@ -317,13 +302,12 @@ public final class ConfigDraftSession {
     public void setTextValue(ResettableField field, String value) {
         String safe = nonNull(value);
         switch (field) {
-            case TEMPERATURE -> temperatureText = safe;
             case MAX_TOKENS -> maxTokensText = safe;
-            case EVENT_CHANCE -> eventChanceText = safe;
+            case ARTIFACT_MAX_TOKENS -> artifactMaxTokensText = safe;
             case EVENT_COOLDOWN_MINUTES -> eventCooldownText = safe;
             case MAX_EVENTS_PER_HOUR -> maxEventsPerHourText = safe;
-            case CAVE_SOUND_CHANCE -> caveSoundChanceText = safe;
-            case SUMMARY_EVERY -> summaryEveryText = safe;
+            case ARTIFACT_COOLDOWN_MINUTES -> artifactCooldownText = safe;
+            case MAX_ARTIFACTS_PER_HOUR -> maxArtifactsPerHourText = safe;
             case SYSTEM_PROMPT_OVERRIDE -> systemPromptOverride = safe;
             default -> throw new IllegalArgumentException("Not a text field: " + field);
         }
@@ -332,8 +316,7 @@ public final class ConfigDraftSession {
     public boolean getBooleanValue(ResettableField field) {
         return switch (field) {
             case EVENTS_ENABLED -> eventsEnabled;
-            case RESPECT_NATIVE_RESPONSES -> respectNativeResponses;
-            case MEMORY_ENABLED -> memoryEnabled;
+            case ARTIFACTS_ENABLED -> artifactsEnabled;
             default -> throw new IllegalArgumentException("Not a boolean field: " + field);
         };
     }
@@ -341,8 +324,7 @@ public final class ConfigDraftSession {
     public void setBooleanValue(ResettableField field, boolean value) {
         switch (field) {
             case EVENTS_ENABLED -> eventsEnabled = value;
-            case RESPECT_NATIVE_RESPONSES -> respectNativeResponses = value;
-            case MEMORY_ENABLED -> memoryEnabled = value;
+            case ARTIFACTS_ENABLED -> artifactsEnabled = value;
             default -> throw new IllegalArgumentException("Not a boolean field: " + field);
         }
     }
@@ -350,21 +332,19 @@ public final class ConfigDraftSession {
     public boolean getBooleanDefault(ResettableField field) {
         return switch (field) {
             case EVENTS_ENABLED -> TbsAiConfig.DEFAULT_EVENTS_ENABLED;
-            case RESPECT_NATIVE_RESPONSES -> TbsAiConfig.DEFAULT_RESPECT_NATIVE_RESPONSES;
-            case MEMORY_ENABLED -> TbsAiConfig.DEFAULT_MEMORY_ENABLED;
+            case ARTIFACTS_ENABLED -> TbsAiConfig.DEFAULT_ARTIFACTS_ENABLED;
             default -> throw new IllegalArgumentException("Not a boolean field: " + field);
         };
     }
 
     public String getTextDefault(ResettableField field) {
         return switch (field) {
-            case TEMPERATURE -> String.valueOf(TbsAiConfig.DEFAULT_TEMPERATURE);
             case MAX_TOKENS -> String.valueOf(TbsAiConfig.DEFAULT_MAX_TOKENS);
-            case EVENT_CHANCE -> String.valueOf(TbsAiConfig.DEFAULT_EVENT_CHANCE);
+            case ARTIFACT_MAX_TOKENS -> String.valueOf(TbsAiConfig.DEFAULT_ARTIFACT_MAX_TOKENS);
             case EVENT_COOLDOWN_MINUTES -> String.valueOf(TbsAiConfig.DEFAULT_EVENT_COOLDOWN_MINUTES);
             case MAX_EVENTS_PER_HOUR -> String.valueOf(TbsAiConfig.DEFAULT_MAX_EVENTS_PER_HOUR);
-            case CAVE_SOUND_CHANCE -> String.valueOf(TbsAiConfig.DEFAULT_CAVE_SOUND_CHANCE);
-            case SUMMARY_EVERY -> String.valueOf(TbsAiConfig.DEFAULT_SUMMARY_EVERY);
+            case ARTIFACT_COOLDOWN_MINUTES -> String.valueOf(TbsAiConfig.DEFAULT_ARTIFACT_COOLDOWN_MINUTES);
+            case MAX_ARTIFACTS_PER_HOUR -> String.valueOf(TbsAiConfig.DEFAULT_MAX_ARTIFACTS_PER_HOUR);
             case SYSTEM_PROMPT_OVERRIDE -> TbsAiConfig.DEFAULT_SYSTEM_PROMPT_OVERRIDE;
             default -> throw new IllegalArgumentException("Not a text field: " + field);
         };
@@ -372,16 +352,14 @@ public final class ConfigDraftSession {
 
     public boolean isAtDefault(ResettableField field) {
         return switch (field) {
-            case TEMPERATURE -> isDoubleEqual(temperatureText, TbsAiConfig.DEFAULT_TEMPERATURE);
             case MAX_TOKENS -> isIntEqual(maxTokensText, TbsAiConfig.DEFAULT_MAX_TOKENS);
+            case ARTIFACT_MAX_TOKENS -> isIntEqual(artifactMaxTokensText, TbsAiConfig.DEFAULT_ARTIFACT_MAX_TOKENS);
             case EVENTS_ENABLED -> eventsEnabled == TbsAiConfig.DEFAULT_EVENTS_ENABLED;
-            case EVENT_CHANCE -> isIntEqual(eventChanceText, TbsAiConfig.DEFAULT_EVENT_CHANCE);
             case EVENT_COOLDOWN_MINUTES -> isIntEqual(eventCooldownText, TbsAiConfig.DEFAULT_EVENT_COOLDOWN_MINUTES);
             case MAX_EVENTS_PER_HOUR -> isIntEqual(maxEventsPerHourText, TbsAiConfig.DEFAULT_MAX_EVENTS_PER_HOUR);
-            case CAVE_SOUND_CHANCE -> isIntEqual(caveSoundChanceText, TbsAiConfig.DEFAULT_CAVE_SOUND_CHANCE);
-            case RESPECT_NATIVE_RESPONSES -> respectNativeResponses == TbsAiConfig.DEFAULT_RESPECT_NATIVE_RESPONSES;
-            case MEMORY_ENABLED -> memoryEnabled == TbsAiConfig.DEFAULT_MEMORY_ENABLED;
-            case SUMMARY_EVERY -> isIntEqual(summaryEveryText, TbsAiConfig.DEFAULT_SUMMARY_EVERY);
+            case ARTIFACTS_ENABLED -> artifactsEnabled == TbsAiConfig.DEFAULT_ARTIFACTS_ENABLED;
+            case ARTIFACT_COOLDOWN_MINUTES -> isIntEqual(artifactCooldownText, TbsAiConfig.DEFAULT_ARTIFACT_COOLDOWN_MINUTES);
+            case MAX_ARTIFACTS_PER_HOUR -> isIntEqual(maxArtifactsPerHourText, TbsAiConfig.DEFAULT_MAX_ARTIFACTS_PER_HOUR);
             case SYSTEM_PROMPT_OVERRIDE -> systemPromptOverride.trim().equals(TbsAiConfig.DEFAULT_SYSTEM_PROMPT_OVERRIDE);
         };
     }
@@ -397,16 +375,14 @@ public final class ConfigDraftSession {
 
     public void resetField(ResettableField field) {
         switch (field) {
-            case TEMPERATURE -> temperatureText = String.valueOf(TbsAiConfig.DEFAULT_TEMPERATURE);
             case MAX_TOKENS -> maxTokensText = String.valueOf(TbsAiConfig.DEFAULT_MAX_TOKENS);
+            case ARTIFACT_MAX_TOKENS -> artifactMaxTokensText = String.valueOf(TbsAiConfig.DEFAULT_ARTIFACT_MAX_TOKENS);
             case EVENTS_ENABLED -> eventsEnabled = TbsAiConfig.DEFAULT_EVENTS_ENABLED;
-            case EVENT_CHANCE -> eventChanceText = String.valueOf(TbsAiConfig.DEFAULT_EVENT_CHANCE);
             case EVENT_COOLDOWN_MINUTES -> eventCooldownText = String.valueOf(TbsAiConfig.DEFAULT_EVENT_COOLDOWN_MINUTES);
             case MAX_EVENTS_PER_HOUR -> maxEventsPerHourText = String.valueOf(TbsAiConfig.DEFAULT_MAX_EVENTS_PER_HOUR);
-            case CAVE_SOUND_CHANCE -> caveSoundChanceText = String.valueOf(TbsAiConfig.DEFAULT_CAVE_SOUND_CHANCE);
-            case RESPECT_NATIVE_RESPONSES -> respectNativeResponses = TbsAiConfig.DEFAULT_RESPECT_NATIVE_RESPONSES;
-            case MEMORY_ENABLED -> memoryEnabled = TbsAiConfig.DEFAULT_MEMORY_ENABLED;
-            case SUMMARY_EVERY -> summaryEveryText = String.valueOf(TbsAiConfig.DEFAULT_SUMMARY_EVERY);
+            case ARTIFACTS_ENABLED -> artifactsEnabled = TbsAiConfig.DEFAULT_ARTIFACTS_ENABLED;
+            case ARTIFACT_COOLDOWN_MINUTES -> artifactCooldownText = String.valueOf(TbsAiConfig.DEFAULT_ARTIFACT_COOLDOWN_MINUTES);
+            case MAX_ARTIFACTS_PER_HOUR -> maxArtifactsPerHourText = String.valueOf(TbsAiConfig.DEFAULT_MAX_ARTIFACTS_PER_HOUR);
             case SYSTEM_PROMPT_OVERRIDE -> systemPromptOverride = TbsAiConfig.DEFAULT_SYSTEM_PROMPT_OVERRIDE;
         }
     }
@@ -426,17 +402,14 @@ public final class ConfigDraftSession {
                 ? baseUrl
                 : selectedProvider.getDefaultBaseUrl()).trim();
 
-        double temp = parseDoubleOrFallback(temperatureText, currentSaved.temperature());
-        temp = TbsAiConfig.clampTemperature(temp);
-
         int tokens = parseIntOrFallback(maxTokensText, currentSaved.maxTokens());
         if (isValidInt(maxTokensText)) {
             tokens = TbsAiConfig.clampMaxTokens(tokens);
         }
 
-        int eventChance = parseIntOrFallback(eventChanceText, currentSaved.eventChance());
-        if (isValidInt(eventChanceText)) {
-            eventChance = TbsAiConfig.clampEventChance(eventChance);
+        int artifactTokens = parseIntOrFallback(artifactMaxTokensText, currentSaved.artifactMaxTokens());
+        if (isValidInt(artifactMaxTokensText)) {
+            artifactTokens = TbsAiConfig.clampArtifactMaxTokens(artifactTokens);
         }
 
         int cooldown = parseIntOrFallback(eventCooldownText, currentSaved.eventCooldownMinutes());
@@ -449,14 +422,14 @@ public final class ConfigDraftSession {
             maxPerHour = TbsAiConfig.clampMaxEventsPerHour(maxPerHour);
         }
 
-        int caveChance = parseIntOrFallback(caveSoundChanceText, currentSaved.caveSoundChance());
-        if (isValidInt(caveSoundChanceText)) {
-            caveChance = TbsAiConfig.clampCaveSoundChance(caveChance);
+        int artifactCooldown = parseIntOrFallback(artifactCooldownText, currentSaved.artifactCooldownMinutes());
+        if (isValidInt(artifactCooldownText)) {
+            artifactCooldown = TbsAiConfig.clampArtifactCooldownMinutes(artifactCooldown);
         }
 
-        int summaryEvery = parseIntOrFallback(summaryEveryText, currentSaved.summaryEvery());
-        if (isValidInt(summaryEveryText)) {
-            summaryEvery = TbsAiConfig.clampSummaryEvery(summaryEvery);
+        int maxArtifactsPerHour = parseIntOrFallback(maxArtifactsPerHourText, currentSaved.maxArtifactsPerHour());
+        if (isValidInt(maxArtifactsPerHourText)) {
+            maxArtifactsPerHour = TbsAiConfig.clampMaxArtifactsPerHour(maxArtifactsPerHour);
         }
 
         return new ConfigValues(
@@ -464,16 +437,14 @@ public final class ConfigDraftSession {
                 apiKey.trim(),
                 effectiveBaseUrl,
                 model.trim(),
-                temp,
                 tokens,
+                artifactTokens,
                 eventsEnabled,
-                eventChance,
                 cooldown,
                 maxPerHour,
-                caveChance,
-                respectNativeResponses,
-                memoryEnabled,
-                summaryEvery,
+                artifactsEnabled,
+                artifactCooldown,
+                maxArtifactsPerHour,
                 systemPromptOverride.trim()
         );
     }
@@ -603,9 +574,6 @@ public final class ConfigDraftSession {
     }
 
     public CompletableFuture<ProbeResult> testConnection() {
-        double temp = isValidDouble(temperatureText)
-                ? TbsAiConfig.clampTemperature(Double.parseDouble(temperatureText.trim()))
-                : TbsAiConfig.DEFAULT_TEMPERATURE;
         int tokens = isValidInt(maxTokensText)
                 ? TbsAiConfig.clampMaxTokens(Integer.parseInt(maxTokensText.trim()))
                 : TbsAiConfig.DEFAULT_MAX_TOKENS;
@@ -616,7 +584,6 @@ public final class ConfigDraftSession {
                 keySnapshot,
                 baseUrl.trim(),
                 model.trim(),
-                temp,
                 tokens
         );
 
@@ -654,7 +621,6 @@ public final class ConfigDraftSession {
                         keySnapshot,
                         baseUrlSnapshot,
                         modelSnapshot,
-                        TbsAiConfig.DEFAULT_TEMPERATURE,
                         TbsAiConfig.DEFAULT_MAX_TOKENS
                 ).scanModels()
         );
@@ -688,17 +654,6 @@ public final class ConfigDraftSession {
         return s != null ? s : "";
     }
 
-    private static boolean isValidDouble(String text) {
-        if (text == null) {
-            return false;
-        }
-        try {
-            return Double.isFinite(Double.parseDouble(text.trim()));
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     private static boolean isValidInt(String text) {
         if (text == null) {
             return false;
@@ -711,19 +666,6 @@ public final class ConfigDraftSession {
         }
     }
 
-    private static double parseDoubleOrFallback(String text, double fallback) {
-        double safeFallback = Double.isFinite(fallback) ? fallback : TbsAiConfig.DEFAULT_TEMPERATURE;
-        if (text == null) {
-            return safeFallback;
-        }
-        try {
-            double parsed = Double.parseDouble(text.trim());
-            return Double.isFinite(parsed) ? parsed : safeFallback;
-        } catch (Exception e) {
-            return safeFallback;
-        }
-    }
-
     private static int parseIntOrFallback(String text, int fallback) {
         if (text == null) {
             return fallback;
@@ -732,18 +674,6 @@ public final class ConfigDraftSession {
             return Integer.parseInt(text.trim());
         } catch (Exception e) {
             return fallback;
-        }
-    }
-
-    private static boolean isDoubleEqual(String text, double target) {
-        if (text == null || !Double.isFinite(target)) {
-            return false;
-        }
-        try {
-            double parsed = Double.parseDouble(text.trim());
-            return Double.isFinite(parsed) && Math.abs(parsed - target) < 1e-9;
-        } catch (Exception e) {
-            return false;
         }
     }
 

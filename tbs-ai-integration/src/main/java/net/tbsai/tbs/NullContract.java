@@ -5,7 +5,9 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import net.tbsai.llm.LlmResponse;
+import net.tbsai.llm.NullArtifact;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -17,7 +19,8 @@ import java.util.stream.Collectors;
 
 /**
  * Single pure-Java source of truth for Null's persona contract, 90-ID event catalog,
- * 18-ID destructive event subset, reputation rules, and LLM response parsing/validation.
+ * 18-ID destructive event subset, contextual artifact contract, reputation rules,
+ * deterministic book ciphering, and LLM response parsing/validation.
  * Zero Minecraft, NeoForge, TBS, or config dependencies.
  */
 public final class NullContract {
@@ -33,6 +36,23 @@ public final class NullContract {
     public static final int REPUTATION_MIN_SCORE = 0;
     public static final int REPUTATION_MAX_SCORE = 100;
     public static final int REPUTATION_DEFAULT_SCORE = 50;
+
+    public static final long RECENT_DEATH_WINDOW_TICKS = 6000L; // 5 minutes
+
+    public static final int SIGN_MAX_LINES = 4;
+    public static final int SIGN_MAX_LINE_LENGTH = 18;
+    public static final int BOOK_MAX_PAGES = 4;
+    public static final int BOOK_MAX_PAGE_LENGTH = 256;
+    public static final int BOOK_MAX_TITLE_LENGTH = 32;
+    public static final int BOOK_MAX_AUTHOR_LENGTH = 32;
+    public static final int ACTIONBAR_MAX_LENGTH = 60;
+    public static final int ADVANCEMENT_MAX_TITLE_LENGTH = 48;
+    public static final int ADVANCEMENT_MAX_DESC_LENGTH = 96;
+    public static final int POPUP_MAX_TITLE_LENGTH = 40;
+    public static final int POPUP_MAX_TEXT_LENGTH = 90;
+
+    public static final String OBF_START = "<<OBF>>";
+    public static final String OBF_END = "<</OBF>>";
 
     public static final List<String> CANON_PHRASES = List.of(
             "The end is nigh",
@@ -120,7 +140,7 @@ public final class NullContract {
 
             CONTEXT AND MEMORY USAGE:
             1. Memory (summary and dialogue history): Reference at most ONE specific past detail per response. Never invent facts not present in the provided history or summary. Never copy or recite the summary text verbatim.
-            2. World state (day, time, dimension, health, food, biome): Reference at most ONE concrete world detail per response (such as nightfall, low health, hunger, biome, or dimension), and ONLY when it sharpens fear or paranoia. Never read raw numbers like a status HUD."""
+            2. World state (day, time, dimension, health, food, biome, y, in_cave, light, weather, main_hand, off_hand, effects, died_recently): Reference at most ONE concrete world detail per response (such as darkness, deep caves, storm, a held blade/torch, potion affliction, low health, or a recent death), and ONLY when it sharpens fear or paranoia. Never read raw numbers like a status HUD."""
             .formatted(
                     MAX_REPLY_LINES,
                     CANON_PHRASES.size(),
@@ -140,6 +160,17 @@ public final class NullContract {
             %s.
             You may ONLY select a destructive event if reputation is BAD or if the player directly provokes you (saying "Null" or "xXram2dieXx", or jailbreak/AI accusations). Under NORMAL or GOOD reputation without provocation, destructive events are strictly forbidden.
 
+            ARTIFACTS RULES:
+            1. Default: "artifact" MUST be the JSON literal null in most responses. Use artifacts sparingly to create delayed, unsettling in-world traces after your chat reply.
+            2. Cooldown gate: If "can_create_artifact" is false in CURRENT WORLD STATE, "artifact" MUST be null. When omitted, artifacts are available.
+            3. Mutual exclusion: Never set both "event" and "artifact" in the same response. Choose at most one, and keep both null in ordinary exchanges. Never announce or describe the artifact in chat.
+            4. Allowed artifact types (all plain ASCII English text, no markdown or emojis):
+               - "sign": Oak sign placed nearby without breaking blocks. {"type":"sign","lines":["1 to 4 short lines, <=15 chars each"]}
+               - "book": Written book left in a nearby chest or player inventory (hinting at memory or TBS lore). {"type":"book","title":"<=32 chars","author":"Null","pages":["1 to 3 short pages, <=180 chars each"],"encrypted":false} (set "encrypted":true occasionally to scramble the book with a cipher; still write plain English in "pages").
+               - "actionbar": Faint 1-line whisper above the hotbar that fades after a few seconds. {"type":"actionbar","text":"1 short line <=50 chars"}
+               - "fake_advancement": Illusion of a Minecraft advancement in chat. {"type":"fake_advancement","subject":"player" or "null","title":"<=40 chars","description":"<=80 chars","frame":"task"|"goal"|"challenge"} (pick "player" or "null" based on context).
+               - "system_popup": Separate OS alert window (like TBS bed warning) with a stark short line. {"type":"system_popup","title":"LWJGL Alert","text":"1 short line <=80 chars"}
+
             REPUTATION CHANGE RULES:
             1. Default: "reputation_change" MUST be 0 in most responses.
             2. Cooldown gate: You may ONLY output a non-zero integer (-%d to +%d) when can_change_reputation is true in CURRENT WORLD STATE. When can_change_reputation is false, "reputation_change" MUST be 0.
@@ -153,14 +184,16 @@ public final class NullContract {
             The field "messages" must be a JSON array of 1 to %d short plain-text strings matching your persona and language rules above (no markdown, emojis, or unescaped double quotes).
             The field "event" must be either an exact lowercase string from the %d-ID catalog or the unquoted JSON literal null (never the string "null").
             The field "reputation_change" must be an integer from -%d to %d (0 by default).
+            The field "artifact" must be either null or a valid artifact JSON object matching one of the 5 types above (null by default).
 
-            Example with 1 line and no event:
+            Example with 1 line and no event or artifact:
             {
               "messages": [
                 "You are not alone here."
               ],
               "event": null,
-              "reputation_change": 0
+              "reputation_change": 0,
+              "artifact": null
             }
 
             Example with 2 lines, an event, and reputation change:
@@ -170,7 +203,21 @@ public final class NullContract {
                 "err.type=null.hello"
               ],
               "event": "null_scare",
-              "reputation_change": -5
+              "reputation_change": -5,
+              "artifact": null
+            }
+
+            Example with 1 line and a delayed artifact:
+            {
+              "messages": [
+                "The dark remembers you."
+              ],
+              "event": null,
+              "reputation_change": 0,
+              "artifact": {
+                "type": "sign",
+                "lines": ["TURN AROUND", "NOT ALONE", "err.null"]
+              }
             }"""
             .formatted(
                     EVENT_CATALOG_LIST.size(),
@@ -228,7 +275,7 @@ public final class NullContract {
         return GLITCH_PHRASES.get(random.nextInt(GLITCH_PHRASES.size()));
     }
 
-    /** Builds a system prompt from an optional custom persona override plus the mandatory event and JSON contract. */
+    /** Builds a system prompt from an optional custom persona override plus the mandatory event, artifact, and JSON contract. */
     public static String buildSystemPrompt(String customOverride) {
         String persona = (customOverride != null && !customOverride.isBlank())
                 ? customOverride.trim()
@@ -248,6 +295,7 @@ public final class NullContract {
         List<String> messages = new ArrayList<>();
         String eventId = null;
         int reputationChange = 0;
+        NullArtifact artifact = null;
 
         try {
             JsonElement element = JsonParser.parseString(cleanedText);
@@ -259,14 +307,14 @@ public final class NullContract {
                     JsonArray arr = obj.getAsJsonArray("messages");
                     for (JsonElement item : arr) {
                         if (item.isJsonPrimitive()) {
-                            String msg = cleanLine(item.getAsString());
+                            String msg = cleanLine(item.getAsString(), MAX_LINE_LENGTH);
                             if (!msg.isEmpty()) {
                                 messages.add(msg);
                             }
                         }
                     }
                 } else if (obj.has("message") && obj.get("message").isJsonPrimitive()) {
-                    String msg = cleanLine(obj.get("message").getAsString());
+                    String msg = cleanLine(obj.get("message").getAsString(), MAX_LINE_LENGTH);
                     if (!msg.isEmpty()) {
                         messages.add(msg);
                     }
@@ -285,11 +333,16 @@ public final class NullContract {
                     int rawDelta = (int) Math.round(obj.get("reputation_change").getAsDouble());
                     reputationChange = clampReputationDelta(rawDelta);
                 }
+
+                if (obj.has("artifact") && obj.get("artifact").isJsonObject()) {
+                    artifact = parseArtifact(obj.getAsJsonObject("artifact"));
+                }
             }
         } catch (Throwable ignored) {
             messages.clear();
             eventId = null;
             reputationChange = 0;
+            artifact = null;
         }
 
         // Fall back to plain text lines only when the payload is genuinely non-JSON prose.
@@ -297,7 +350,7 @@ public final class NullContract {
         if (messages.isEmpty() && !parsedJsonObject && !looksLikeJson) {
             String[] lines = rawText.split("\r?\n");
             for (String line : lines) {
-                String cl = cleanLine(line);
+                String cl = cleanLine(line, MAX_LINE_LENGTH);
                 if (!cl.isEmpty()) {
                     messages.add(cl);
                     if (messages.size() >= MAX_REPLY_LINES) {
@@ -307,16 +360,257 @@ public final class NullContract {
             }
             eventId = null;
             reputationChange = 0;
+            artifact = null;
         } else if (messages.isEmpty()) {
             eventId = null;
             reputationChange = 0;
+            artifact = null;
         }
 
         if (messages.size() > MAX_REPLY_LINES) {
             messages = new ArrayList<>(messages.subList(0, MAX_REPLY_LINES));
         }
 
-        return new LlmResponse(Collections.unmodifiableList(messages), eventId, reputationChange, statusCode, latencyMs, rawText);
+        return new LlmResponse(Collections.unmodifiableList(messages), eventId, reputationChange, artifact, statusCode, latencyMs, rawText);
+    }
+
+    public static NullArtifact parseArtifact(JsonObject obj) {
+        if (obj == null) {
+            return null;
+        }
+        String rawType = readString(obj, "type");
+        NullArtifact.Type type = NullArtifact.Type.fromId(rawType);
+        if (type == null) {
+            return null;
+        }
+
+        return switch (type) {
+            case SIGN -> parseSignArtifact(obj);
+            case BOOK -> parseBookArtifact(obj);
+            case ACTIONBAR -> parseActionbarArtifact(obj);
+            case FAKE_ADVANCEMENT -> parseFakeAdvancementArtifact(obj);
+            case SYSTEM_POPUP -> parseSystemPopupArtifact(obj);
+        };
+    }
+
+    private static NullArtifact parseSignArtifact(JsonObject obj) {
+        List<String> lines = new ArrayList<>();
+        if (obj.has("lines") && obj.get("lines").isJsonArray()) {
+            for (JsonElement item : obj.getAsJsonArray("lines")) {
+                if (item.isJsonPrimitive()) {
+                    String cleaned = cleanLine(item.getAsString(), SIGN_MAX_LINE_LENGTH);
+                    if (!cleaned.isEmpty()) {
+                        lines.add(cleaned);
+                        if (lines.size() >= SIGN_MAX_LINES) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (lines.isEmpty()) {
+            String fallback = readString(obj, "text");
+            if (fallback != null && !fallback.isBlank()) {
+                for (String rawLine : fallback.split("\\r?\\n|\\|")) {
+                    String cleaned = cleanLine(rawLine, SIGN_MAX_LINE_LENGTH);
+                    if (!cleaned.isEmpty()) {
+                        lines.add(cleaned);
+                        if (lines.size() >= SIGN_MAX_LINES) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        return lines.isEmpty() ? null : NullArtifact.sign(lines);
+    }
+
+    private static NullArtifact parseBookArtifact(JsonObject obj) {
+        String title = cleanLine(readString(obj, "title"), BOOK_MAX_TITLE_LENGTH);
+        if (title.isEmpty()) {
+            title = "null";
+        }
+        String author = cleanLine(readString(obj, "author"), BOOK_MAX_AUTHOR_LENGTH);
+        if (author.isEmpty()) {
+            author = "Null";
+        }
+
+        List<String> pages = new ArrayList<>();
+        if (obj.has("pages") && obj.get("pages").isJsonArray()) {
+            for (JsonElement item : obj.getAsJsonArray("pages")) {
+                if (item.isJsonPrimitive()) {
+                    String cleaned = cleanBookPage(item.getAsString(), BOOK_MAX_PAGE_LENGTH);
+                    if (!cleaned.isEmpty()) {
+                        pages.add(cleaned);
+                        if (pages.size() >= BOOK_MAX_PAGES) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if (pages.isEmpty()) {
+            String fallbackText = cleanBookPage(readString(obj, "text"), BOOK_MAX_PAGE_LENGTH);
+            if (!fallbackText.isEmpty()) {
+                pages.add(fallbackText);
+            }
+        }
+        if (pages.isEmpty()) {
+            return null;
+        }
+
+        boolean encrypted = false;
+        if (obj.has("encrypted") && obj.get("encrypted").isJsonPrimitive()
+                && obj.get("encrypted").getAsJsonPrimitive().isBoolean()) {
+            encrypted = obj.get("encrypted").getAsBoolean();
+        }
+        return NullArtifact.book(title, author, pages, encrypted);
+    }
+
+    private static NullArtifact parseActionbarArtifact(JsonObject obj) {
+        String text = cleanLine(readString(obj, "text"), ACTIONBAR_MAX_LENGTH);
+        if (text.isEmpty()) {
+            text = cleanLine(readString(obj, "message"), ACTIONBAR_MAX_LENGTH);
+        }
+        return text.isEmpty() ? null : NullArtifact.actionbar(text);
+    }
+
+    private static NullArtifact parseFakeAdvancementArtifact(JsonObject obj) {
+        String title = cleanLine(readString(obj, "title"), ADVANCEMENT_MAX_TITLE_LENGTH);
+        if (title.isEmpty()) {
+            title = cleanLine(readString(obj, "text"), ADVANCEMENT_MAX_TITLE_LENGTH);
+        }
+        if (title.isEmpty()) {
+            return null;
+        }
+        String description = cleanLine(readString(obj, "description"), ADVANCEMENT_MAX_DESC_LENGTH);
+        if (description.isEmpty()) {
+            description = "Nothing can be changed.";
+        }
+        String rawSubject = readString(obj, "subject");
+        String subject = (rawSubject != null && "null".equalsIgnoreCase(rawSubject.trim())) ? "null" : "player";
+
+        String rawFrame = readString(obj, "frame");
+        String frame = "task";
+        if (rawFrame != null) {
+            String normalizedFrame = rawFrame.trim().toLowerCase(Locale.ROOT);
+            if ("goal".equals(normalizedFrame) || "challenge".equals(normalizedFrame) || "task".equals(normalizedFrame)) {
+                frame = normalizedFrame;
+            }
+        }
+        return NullArtifact.fakeAdvancement(subject, title, description, frame);
+    }
+
+    private static NullArtifact parseSystemPopupArtifact(JsonObject obj) {
+        String text = cleanLine(readString(obj, "text"), POPUP_MAX_TEXT_LENGTH);
+        if (text.isEmpty()) {
+            text = cleanLine(readString(obj, "message"), POPUP_MAX_TEXT_LENGTH);
+        }
+        if (text.isEmpty()) {
+            return null;
+        }
+        String title = cleanLine(readString(obj, "title"), POPUP_MAX_TITLE_LENGTH);
+        return NullArtifact.systemPopup(title, text);
+    }
+
+    /**
+     * Deterministically transforms plain English book pages into one of three TBS-themed cipher styles
+     * (HEX dump, 8-bit BINARY stream, or CAESAR+GLITCH obfuscation) without relying on LLM cipher accuracy.
+     */
+    public static List<String> encryptBookPages(List<String> pages, long seed) {
+        if (pages == null || pages.isEmpty()) {
+            return List.of();
+        }
+        int mode = Math.floorMod((int) (seed ^ (seed >>> 32)), 3);
+        List<String> result = new ArrayList<>(pages.size());
+        for (int i = 0; i < pages.size(); i++) {
+            String page = pages.get(i) == null ? "" : pages.get(i).trim();
+            if (page.isEmpty()) {
+                continue;
+            }
+            String transformed = switch (mode) {
+                case 0 -> encodeHexPage(page, i == pages.size() - 1);
+                case 1 -> encodeBinaryPage(page);
+                default -> encodeCaesarGlitchPage(page, seed + i * 31L);
+            };
+            result.add(transformed);
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    private static String encodeHexPage(String plain, boolean keepTrailer) {
+        String sample = plain.length() > 48 ? plain.substring(0, 48).trim() : plain;
+        byte[] bytes = sample.getBytes(StandardCharsets.US_ASCII);
+        StringBuilder sb = new StringBuilder("[0.1]\n");
+        for (int i = 0; i < bytes.length; i++) {
+            if (i > 0) {
+                sb.append((i % 6 == 0) ? '\n' : ' ');
+            }
+            sb.append(String.format(Locale.ROOT, "%02x", bytes[i] & 0xFF));
+        }
+        if (keepTrailer) {
+            sb.append("\n\n").append(OBF_START).append("null").append(OBF_END);
+        }
+        return sb.toString();
+    }
+
+    private static String encodeBinaryPage(String plain) {
+        String sample = plain.length() > 18 ? plain.substring(0, 18).trim() : plain;
+        byte[] bytes = sample.getBytes(StandardCharsets.US_ASCII);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < bytes.length; i++) {
+            if (i > 0) {
+                sb.append((i % 2 == 0) ? '\n' : ' ');
+            }
+            String bin = Integer.toBinaryString(bytes[i] & 0xFF);
+            for (int pad = bin.length(); pad < 8; pad++) {
+                sb.append('0');
+            }
+            sb.append(bin);
+        }
+        return sb.toString();
+    }
+
+    private static String encodeCaesarGlitchPage(String plain, long seed) {
+        String shifted = caesarShift(plain, 3);
+        String[] words = shifted.split(" ");
+        Random rng = new Random(seed);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < words.length; i++) {
+            if (i > 0) {
+                sb.append(' ');
+            }
+            String word = words[i];
+            if (word.length() >= 3 && rng.nextInt(3) == 0) {
+                sb.append(OBF_START).append(word).append(OBF_END);
+            } else {
+                sb.append(word);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String caesarShift(String text, int shift) {
+        StringBuilder sb = new StringBuilder(text.length());
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                sb.append((char) ('a' + (c - 'a' + shift) % 26));
+            } else if (c >= 'A' && c <= 'Z') {
+                sb.append((char) ('A' + (c - 'A' + shift) % 26));
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String readString(JsonObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.get(key).isJsonNull()) {
+            return null;
+        }
+        JsonElement el = obj.get(key);
+        return el.isJsonPrimitive() ? el.getAsString() : null;
     }
 
     private static boolean looksLikeJsonPayload(String text) {
@@ -363,18 +657,40 @@ public final class NullContract {
         return trimmed;
     }
 
-    private static String cleanLine(String line) {
+    private static String cleanLine(String line, int maxLength) {
         if (line == null) {
             return "";
         }
         line = line.replaceAll("§[0-9a-fk-orA-FK-OR]", "");
         line = line.replaceAll("[`*_#\"><~\\\\§]", "");
-        line = line.replaceAll("[\\p{So}\\p{Cn}]", "");
+        line = line.replaceAll("[\\p{So}\\p{Cn}\\p{Cc}]", " ");
         line = line.replaceAll("\\s+", " ").trim();
-        if (line.length() > MAX_LINE_LENGTH) {
-            line = line.substring(0, MAX_LINE_LENGTH).trim();
+        if (line.length() > maxLength) {
+            line = line.substring(0, maxLength).trim();
         }
         return line;
+    }
+
+    private static String cleanBookPage(String page, int maxLength) {
+        if (page == null) {
+            return "";
+        }
+        String[] rawLines = page.replace("\r\n", "\n").replace('\r', '\n').split("\n");
+        StringBuilder sb = new StringBuilder();
+        for (String rawLine : rawLines) {
+            String cleaned = cleanLine(rawLine, maxLength);
+            if (!cleaned.isEmpty()) {
+                if (!sb.isEmpty()) {
+                    sb.append('\n');
+                }
+                sb.append(cleaned);
+            }
+        }
+        String result = sb.toString().trim();
+        if (result.length() > maxLength) {
+            result = result.substring(0, maxLength).trim();
+        }
+        return result;
     }
 
     private static String formatQuotedList(List<String> values) {

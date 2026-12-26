@@ -55,10 +55,10 @@ public class ConfigDraftSessionTests {
         ConfigValues initial = new ConfigValues(
                 ProviderType.OPENAI_COMPATIBLE, "", "http://localhost:11434/v1",
                 ProviderType.OPENAI_COMPATIBLE.getDefaultModel(),
-                0.9, 300, true, 25, 4, 20, 30, true, true, 50, ""
+                300, 800, true, 4, 20, true, 5, 10, ""
         );
 
-        ConfigDraftSession session = new ConfigDraftSession(initial, (p, k, u, m, t, tok) -> stubClient(null, null), new ModelScanCache());
+        ConfigDraftSession session = new ConfigDraftSession(initial, (p, k, u, m, tok) -> stubClient(null, null), new ModelScanCache());
         assertTrue(session.isBaseUrlEditable());
 
         // Switching to preset locks URL and swaps untouched default model
@@ -78,36 +78,38 @@ public class ConfigDraftSessionTests {
     @Test
     void testResetDirtyTrackingAndSingleSourceBoundClampingOnCommit() {
         ConfigValues saved = ConfigValues.defaults();
-        ConfigDraftSession session = new ConfigDraftSession(saved, (p, k, u, m, t, tok) -> stubClient(null, null), new ModelScanCache());
+        ConfigDraftSession session = new ConfigDraftSession(saved, (p, k, u, m, tok) -> stubClient(null, null), new ModelScanCache());
 
         assertFalse(session.hasAnyModifiedResettable());
 
-        // Set out-of-range values (including previously unclamped upper bounds 1440 / 1000 / 500) + one invalid number
-        session.setTextValue(ResettableField.TEMPERATURE, "5.0");
+        // Set out-of-range values + one invalid number
         session.setTextValue(ResettableField.MAX_TOKENS, "99999");
+        session.setTextValue(ResettableField.ARTIFACT_MAX_TOKENS, "99999");
         session.setTextValue(ResettableField.EVENT_COOLDOWN_MINUTES, "5000");
         session.setTextValue(ResettableField.MAX_EVENTS_PER_HOUR, "9999");
-        session.setTextValue(ResettableField.SUMMARY_EVERY, "900");
-        session.setTextValue(ResettableField.CAVE_SOUND_CHANCE, "not-a-number");
         session.setBooleanValue(ResettableField.EVENTS_ENABLED, false);
+        session.setBooleanValue(ResettableField.ARTIFACTS_ENABLED, false);
+        session.setTextValue(ResettableField.ARTIFACT_COOLDOWN_MINUTES, "5000");
+        session.setTextValue(ResettableField.MAX_ARTIFACTS_PER_HOUR, "not-a-number");
         session.setTextValue(ResettableField.SYSTEM_PROMPT_OVERRIDE, "  Custom persona  ");
 
         assertTrue(session.hasAnyModifiedResettable());
-        assertFalse(session.isAtDefault(ResettableField.SUMMARY_EVERY));
+        assertFalse(session.isAtDefault(ResettableField.ARTIFACT_MAX_TOKENS));
 
         ConfigValues committed = session.buildCommittedValues(saved);
-        assertEquals(TbsAiConfig.MAX_TEMPERATURE, committed.temperature(), 1e-9);
         assertEquals(TbsAiConfig.MAX_MAX_TOKENS, committed.maxTokens());
+        assertEquals(TbsAiConfig.MAX_ARTIFACT_MAX_TOKENS, committed.artifactMaxTokens());
         assertEquals(TbsAiConfig.MAX_EVENT_COOLDOWN_MINUTES, committed.eventCooldownMinutes());
         assertEquals(TbsAiConfig.MAX_MAX_EVENTS_PER_HOUR, committed.maxEventsPerHour());
-        assertEquals(TbsAiConfig.MAX_SUMMARY_EVERY, committed.summaryEvery());
-        assertEquals(saved.caveSoundChance(), committed.caveSoundChance(), "Invalid numeric input preserves previously saved value");
         assertFalse(committed.eventsEnabled());
+        assertFalse(committed.artifactsEnabled());
+        assertEquals(TbsAiConfig.MAX_ARTIFACT_COOLDOWN_MINUTES, committed.artifactCooldownMinutes());
+        assertEquals(saved.maxArtifactsPerHour(), committed.maxArtifactsPerHour(), "Invalid numeric input preserves previously saved value");
         assertEquals("Custom persona", committed.systemPromptOverride());
 
         // Reset one field, then reset all
-        session.resetField(ResettableField.SUMMARY_EVERY);
-        assertTrue(session.isAtDefault(ResettableField.SUMMARY_EVERY));
+        session.resetField(ResettableField.ARTIFACT_MAX_TOKENS);
+        assertTrue(session.isAtDefault(ResettableField.ARTIFACT_MAX_TOKENS));
         assertTrue(session.hasAnyModifiedResettable());
 
         session.resetAllResettables();
@@ -124,9 +126,9 @@ public class ConfigDraftSessionTests {
         ConfigDraftSession session = new ConfigDraftSession(
                 new ConfigValues(
                         ProviderType.OPENAI_COMPATIBLE, "sk-unsaved-secret-999", "http://host-a:11434",
-                        "", 0.9, 300, true, 25, 4, 20, 30, true, true, 50, ""
+                        "", 300, 800, true, 4, 20, true, 5, 10, ""
                 ),
-                (provider, key, url, model, temp, tokens) -> {
+                (provider, key, url, model, tokens) -> {
                     scanCreations.incrementAndGet();
                     if (url.contains("host-a")) {
                         return stubClient(CompletableFuture.failedFuture(new RuntimeException("Auth failed for " + key)), firstScanFuture);
@@ -180,8 +182,7 @@ public class ConfigDraftSessionTests {
     }
 
     @Test
-    void testNonFiniteTemperatureRejectedAndScanKeyChangeStartsFreshRequest() throws Exception {
-        ConfigValues saved = ConfigValues.defaults();
+    void testScanKeyChangeStartsFreshRequestAndRedactsOriginatingKey() throws Exception {
         ModelScanCache cache = new ModelScanCache();
         AtomicInteger scanCalls = new AtomicInteger();
         CompletableFuture<List<String>> badKeyFuture = new CompletableFuture<>();
@@ -191,10 +192,9 @@ public class ConfigDraftSessionTests {
                 new ConfigValues(
                         ProviderType.GROQ, "BAD-KEY-1111", ProviderType.GROQ.getDefaultBaseUrl(),
                         ProviderType.GROQ.getDefaultModel(),
-                        0.9, 300, true, 25, 4, 20, 30, true, true, 50, ""
+                        300, 800, true, 4, 20, true, 5, 10, ""
                 ),
-                (provider, key, url, model, temp, tokens) -> {
-                    assertTrue(Double.isFinite(temp), "Temperature passed to client must always be finite");
+                (provider, key, url, model, tokens) -> {
                     int callNum = scanCalls.incrementAndGet();
                     return stubClient(
                             CompletableFuture.completedFuture(LlmResponse.empty(200, 10)),
@@ -204,16 +204,7 @@ public class ConfigDraftSessionTests {
                 cache
         );
 
-        // NaN / Infinity must never be committed or sent to testConnection
-        session.setTextValue(ResettableField.TEMPERATURE, "NaN");
-        assertEquals(saved.temperature(), session.buildCommittedValues(saved).temperature(), 1e-9);
-        assertTrue(session.testConnection().get().success());
-
-        session.setTextValue(ResettableField.TEMPERATURE, "Infinity");
-        assertEquals(saved.temperature(), session.buildCommittedValues(saved).temperature(), 1e-9);
-
         // Start scan with bad key, immediately fix key and scan again -> must launch a new scan, not join old one
-        scanCalls.set(0);
         CompletableFuture<ScanResult> first = session.scanModels();
         session.setApiKey("GOOD-KEY-2222");
         CompletableFuture<ScanResult> second = session.scanModels();
@@ -237,9 +228,9 @@ public class ConfigDraftSessionTests {
                 new ConfigValues(
                         ProviderType.CHATGPT, "sk-secret-abc123", ProviderType.CHATGPT.getDefaultBaseUrl(),
                         ProviderType.CHATGPT.getDefaultModel(),
-                        0.9, 300, true, 25, 4, 20, 30, true, true, 50, ""
+                        300, 800, true, 4, 20, true, 5, 10, ""
                 ),
-                (p, k, u, m, t, tok) -> stubClient(null, null),
+                (p, k, u, m, tok) -> stubClient(null, null),
                 new ModelScanCache()
         );
 

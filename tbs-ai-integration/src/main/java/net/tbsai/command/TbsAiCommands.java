@@ -8,13 +8,29 @@ import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.tbsai.config.TbsAiConfig;
+import net.tbsai.event.ArtifactOutcome;
 import net.tbsai.event.ChatHandler;
 import net.tbsai.event.EventOutcome;
 import net.tbsai.llm.LlmManager;
+import net.tbsai.llm.NullArtifact;
 import net.tbsai.memory.TbsAiMemoryData;
 import net.tbsai.tbs.NullContract;
 
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
 public final class TbsAiCommands {
+
+    private static final List<String> ARTIFACT_COMMAND_PRESETS = List.of(
+            "sign",
+            "book",
+            "book_encrypted",
+            "actionbar",
+            "fake_advancement",
+            "fake_advancement_null",
+            "system_popup"
+    );
 
     private TbsAiCommands() {
     }
@@ -48,10 +64,11 @@ public final class TbsAiCommands {
                             String summary = memoryData.getSummary();
                             int words = summary.isBlank() ? 0 : summary.trim().split("\\s+").length;
                             String lastEvent = memoryData.getLastEvent();
+                            String lastArtifact = memoryData.getLastArtifactType();
 
                             source.sendSuccess(() -> Component.literal(String.format(
-                                    "[TBS AI] Memory: %d entries | Summary: %d words (%d chars) | Last Event: %s",
-                                    entries, words, summary.length(), lastEvent
+                                    "[TBS AI] Memory: %d entries | Summary: %d words (%d chars) | Last Event: %s | Last Artifact: %s",
+                                    entries, words, summary.length(), lastEvent, lastArtifact
                             )), false);
                             return 1;
                         })
@@ -137,6 +154,119 @@ public final class TbsAiCommands {
                                 })
                         )
                 )
+                // /tbsai artifact <type> [text]
+                .then(Commands.literal("artifact")
+                        .requires(src -> src.hasPermission(2))
+                        .then(Commands.argument("type", StringArgumentType.word())
+                                .suggests((context, builder) -> SharedSuggestionProvider.suggest(ARTIFACT_COMMAND_PRESETS, builder))
+                                .executes(ctx -> executeArtifactCommand(
+                                        ctx.getSource(),
+                                        StringArgumentType.getString(ctx, "type"),
+                                        null
+                                ))
+                                .then(Commands.argument("text", StringArgumentType.greedyString())
+                                        .executes(ctx -> executeArtifactCommand(
+                                                ctx.getSource(),
+                                                StringArgumentType.getString(ctx, "type"),
+                                                StringArgumentType.getString(ctx, "text")
+                                        ))
+                                )
+                        )
+                )
         );
+    }
+
+    private static int executeArtifactCommand(CommandSourceStack source, String rawType, String customText) {
+        if (!(source.getEntity() instanceof ServerPlayer player)) {
+            source.sendFailure(Component.literal("Artifact execution requires a player context."));
+            return 0;
+        }
+        NullArtifact artifact = buildSampleArtifact(rawType, customText);
+        if (artifact == null) {
+            source.sendFailure(Component.literal("[TBS AI] Unknown artifact type: " + rawType
+                    + ". Expected one of: " + String.join(", ", ARTIFACT_COMMAND_PRESETS)));
+            return 0;
+        }
+
+        ArtifactOutcome outcome = ChatHandler.executeCommandArtifact(player, artifact);
+        return switch (outcome) {
+            case EXECUTED -> {
+                source.sendSuccess(() -> Component.literal("[TBS AI] Force executed artifact: " + rawType), true);
+                yield 1;
+            }
+            case CANNOT_EXECUTE -> {
+                source.sendFailure(Component.literal("[TBS AI] Artifact " + rawType + " could not be placed/delivered at this location or inventory state."));
+                yield 0;
+            }
+            default -> {
+                source.sendFailure(Component.literal("[TBS AI] Artifact " + rawType + " failed (" + outcome + ")."));
+                yield 0;
+            }
+        };
+    }
+
+    private static NullArtifact buildSampleArtifact(String rawType, String customText) {
+        if (rawType == null || rawType.isBlank()) {
+            return null;
+        }
+        String normalized = rawType.trim().toLowerCase(Locale.ROOT);
+        String text = customText != null ? customText.trim() : "";
+
+        return switch (normalized) {
+            case "sign" -> {
+                List<String> lines = new ArrayList<>();
+                if (!text.isEmpty()) {
+                    for (String part : text.split("\\|")) {
+                        String trimmed = part.trim();
+                        if (!trimmed.isEmpty()) {
+                            lines.add(trimmed.length() > NullContract.SIGN_MAX_LINE_LENGTH
+                                    ? trimmed.substring(0, NullContract.SIGN_MAX_LINE_LENGTH).trim()
+                                    : trimmed);
+                            if (lines.size() >= NullContract.SIGN_MAX_LINES) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (lines.isEmpty()) {
+                    lines = List.of("I SEE YOU", "DO NOT LOOK BACK", "err.null");
+                }
+                yield NullArtifact.sign(lines);
+            }
+            case "book" -> NullArtifact.book(
+                    "null",
+                    "Null",
+                    List.of(text.isEmpty()
+                            ? "You kept walking in circles.\n\nNothing can be changed. xXram2dieXx is still here."
+                            : text),
+                    false
+            );
+            case "book_encrypted" -> NullArtifact.book(
+                    "err.log",
+                    "Null",
+                    List.of(text.isEmpty()
+                            ? "The end is null. Can you see me in the dark?"
+                            : text),
+                    true
+            );
+            case "actionbar" -> NullArtifact.actionbar(text.isEmpty() ? "Behind you." : text);
+            case "fake_advancement" -> NullArtifact.fakeAdvancement(
+                    "player",
+                    text.isEmpty() ? "You Shouldn't Be Here" : text,
+                    "Nothing can be changed.",
+                    "task"
+            );
+            case "fake_advancement_null" -> NullArtifact.fakeAdvancement(
+                    "null",
+                    text.isEmpty() ? "Found You" : text,
+                    "The end is null.",
+                    "challenge"
+            );
+            case "system_popup" -> NullArtifact.systemPopup(
+                    "",
+                    text.isEmpty() ? "err.type=null.hello // You cannot leave." : text
+            );
+            default -> null;
+        };
     }
 }

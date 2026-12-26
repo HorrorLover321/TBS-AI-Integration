@@ -20,7 +20,6 @@ public interface ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String systemPrompt,
             String userPrompt,
@@ -32,7 +31,6 @@ public interface ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String systemPrompt,
             String userPrompt,
@@ -41,7 +39,7 @@ public interface ProviderDialect {
             Duration timeout
     ) {
         return buildGenerateRequest(
-                baseUrl, apiKey, model, temperature, maxTokens, systemPrompt, userPrompt, allowStructuredOutput, timeout
+                baseUrl, apiKey, model, maxTokens, systemPrompt, userPrompt, allowStructuredOutput, timeout
         );
     }
 
@@ -55,7 +53,6 @@ public interface ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String summaryPrompt,
             Duration timeout
@@ -65,13 +62,12 @@ public interface ProviderDialect {
             String baseUrl,
             String apiKey,
             String model,
-            double temperature,
             int maxTokens,
             String summaryPrompt,
             boolean allowThinkingConfig,
             Duration timeout
     ) {
-        return buildSummarizeRequest(baseUrl, apiKey, model, temperature, maxTokens, summaryPrompt, timeout);
+        return buildSummarizeRequest(baseUrl, apiKey, model, maxTokens, summaryPrompt, timeout);
     }
 
     HttpRequest buildScanModelsRequest(String baseUrl, String apiKey, Duration timeout);

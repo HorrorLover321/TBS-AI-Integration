@@ -14,19 +14,15 @@ public final class TbsAiConfig {
     public static final String DEFAULT_BASE_URL = ProviderType.OPENAI_COMPATIBLE.getDefaultBaseUrl();
     public static final String DEFAULT_MODEL = ProviderType.GEMINI.getDefaultModel();
 
-    public static final double DEFAULT_TEMPERATURE = 0.9;
-    public static final double MIN_TEMPERATURE = 0.0;
-    public static final double MAX_TEMPERATURE = 1.5;
-
     public static final int DEFAULT_MAX_TOKENS = 300;
     public static final int MIN_MAX_TOKENS = 64;
     public static final int MAX_MAX_TOKENS = 1024;
 
-    public static final boolean DEFAULT_EVENTS_ENABLED = true;
+    public static final int DEFAULT_ARTIFACT_MAX_TOKENS = 800;
+    public static final int MIN_ARTIFACT_MAX_TOKENS = 256;
+    public static final int MAX_ARTIFACT_MAX_TOKENS = 4096;
 
-    public static final int DEFAULT_EVENT_CHANCE = 25;
-    public static final int MIN_EVENT_CHANCE = 0;
-    public static final int MAX_EVENT_CHANCE = 100;
+    public static final boolean DEFAULT_EVENTS_ENABLED = true;
 
     public static final int DEFAULT_EVENT_COOLDOWN_MINUTES = 4;
     public static final int MIN_EVENT_COOLDOWN_MINUTES = 0;
@@ -36,16 +32,21 @@ public final class TbsAiConfig {
     public static final int MIN_MAX_EVENTS_PER_HOUR = 1;
     public static final int MAX_MAX_EVENTS_PER_HOUR = 1000;
 
-    public static final int DEFAULT_CAVE_SOUND_CHANCE = 30;
-    public static final int MIN_CAVE_SOUND_CHANCE = 0;
-    public static final int MAX_CAVE_SOUND_CHANCE = 100;
+    public static final boolean DEFAULT_ARTIFACTS_ENABLED = true;
 
+    public static final int DEFAULT_ARTIFACT_COOLDOWN_MINUTES = 5;
+    public static final int MIN_ARTIFACT_COOLDOWN_MINUTES = 0;
+    public static final int MAX_ARTIFACT_COOLDOWN_MINUTES = 1440;
+
+    public static final int DEFAULT_MAX_ARTIFACTS_PER_HOUR = 10;
+    public static final int MIN_MAX_ARTIFACTS_PER_HOUR = 1;
+    public static final int MAX_MAX_ARTIFACTS_PER_HOUR = 1000;
+
+    // Built-in behavior defaults (not exposed in config/GUI to keep user configuration concise)
+    public static final int DEFAULT_CAVE_SOUND_CHANCE = 30;
     public static final boolean DEFAULT_RESPECT_NATIVE_RESPONSES = true;
     public static final boolean DEFAULT_MEMORY_ENABLED = true;
-
     public static final int DEFAULT_SUMMARY_EVERY = 50;
-    public static final int MIN_SUMMARY_EVERY = 5;
-    public static final int MAX_SUMMARY_EVERY = 500;
 
     public static final String DEFAULT_SYSTEM_PROMPT_OVERRIDE = "";
     public static final boolean DEFAULT_DEBUG_LOGGING = false;
@@ -56,18 +57,17 @@ public final class TbsAiConfig {
     public static final ModConfigSpec.ConfigValue<String> API_KEY;
     public static final ModConfigSpec.ConfigValue<String> BASE_URL;
     public static final ModConfigSpec.ConfigValue<String> MODEL;
-    public static final ModConfigSpec.DoubleValue TEMPERATURE;
     public static final ModConfigSpec.IntValue MAX_TOKENS;
+    public static final ModConfigSpec.IntValue ARTIFACT_MAX_TOKENS;
 
     public static final ModConfigSpec.BooleanValue EVENTS_ENABLED;
-    public static final ModConfigSpec.IntValue EVENT_CHANCE;
     public static final ModConfigSpec.IntValue EVENT_COOLDOWN_MINUTES;
     public static final ModConfigSpec.IntValue MAX_EVENTS_PER_HOUR;
-    public static final ModConfigSpec.IntValue CAVE_SOUND_CHANCE;
 
-    public static final ModConfigSpec.BooleanValue RESPECT_NATIVE_RESPONSES;
-    public static final ModConfigSpec.BooleanValue MEMORY_ENABLED;
-    public static final ModConfigSpec.IntValue SUMMARY_EVERY;
+    public static final ModConfigSpec.BooleanValue ARTIFACTS_ENABLED;
+    public static final ModConfigSpec.IntValue ARTIFACT_COOLDOWN_MINUTES;
+    public static final ModConfigSpec.IntValue MAX_ARTIFACTS_PER_HOUR;
+
     public static final ModConfigSpec.ConfigValue<String> SYSTEM_PROMPT_OVERRIDE;
     public static final ModConfigSpec.BooleanValue DEBUG_LOGGING;
 
@@ -92,21 +92,17 @@ public final class TbsAiConfig {
                 .comment("Model name to query")
                 .define("model", DEFAULT_MODEL);
 
-        TEMPERATURE = builder
-                .comment("Sampling temperature (0.0 to 1.5)")
-                .defineInRange("temperature", DEFAULT_TEMPERATURE, MIN_TEMPERATURE, MAX_TEMPERATURE);
-
         MAX_TOKENS = builder
-                .comment("Maximum tokens for chat completion response (64 to 1024)")
+                .comment("Maximum tokens for standard chat completion responses (64 to 1024)")
                 .defineInRange("maxTokens", DEFAULT_MAX_TOKENS, MIN_MAX_TOKENS, MAX_MAX_TOKENS);
+
+        ARTIFACT_MAX_TOKENS = builder
+                .comment("Maximum tokens for turns where Null may generate an artifact such as a book or sign (256 to 4096)")
+                .defineInRange("artifactMaxTokens", DEFAULT_ARTIFACT_MAX_TOKENS, MIN_ARTIFACT_MAX_TOKENS, MAX_ARTIFACT_MAX_TOKENS);
 
         EVENTS_ENABLED = builder
                 .comment("Whether Null can trigger random TBS events from responses")
                 .define("eventsEnabled", DEFAULT_EVENTS_ENABLED);
-
-        EVENT_CHANCE = builder
-                .comment("Percentage chance (0-100) to execute an event when chosen by LLM")
-                .defineInRange("eventChance", DEFAULT_EVENT_CHANCE, MIN_EVENT_CHANCE, MAX_EVENT_CHANCE);
 
         EVENT_COOLDOWN_MINUTES = builder
                 .comment("Cooldown in minutes between random event triggers per player")
@@ -116,21 +112,17 @@ public final class TbsAiConfig {
                 .comment("Maximum number of random events allowed per player in a rolling hour")
                 .defineInRange("maxEventsPerHour", DEFAULT_MAX_EVENTS_PER_HOUR, MIN_MAX_EVENTS_PER_HOUR, MAX_MAX_EVENTS_PER_HOUR);
 
-        CAVE_SOUND_CHANCE = builder
-                .comment("Percentage chance (0-100) to play a random cave sound after Null's reply")
-                .defineInRange("caveSoundChance", DEFAULT_CAVE_SOUND_CHANCE, MIN_CAVE_SOUND_CHANCE, MAX_CAVE_SOUND_CHANCE);
+        ARTIFACTS_ENABLED = builder
+                .comment("Whether Null can create delayed contextual artifacts (signs, books, actionbar whispers, fake advancements, system popups)")
+                .define("artifactsEnabled", DEFAULT_ARTIFACTS_ENABLED);
 
-        RESPECT_NATIVE_RESPONSES = builder
-                .comment("If true, native TBS chat responses take priority when matched")
-                .define("respectNativeResponses", DEFAULT_RESPECT_NATIVE_RESPONSES);
+        ARTIFACT_COOLDOWN_MINUTES = builder
+                .comment("Cooldown in minutes between artifact creations per player")
+                .defineInRange("artifactCooldownMinutes", DEFAULT_ARTIFACT_COOLDOWN_MINUTES, MIN_ARTIFACT_COOLDOWN_MINUTES, MAX_ARTIFACT_COOLDOWN_MINUTES);
 
-        MEMORY_ENABLED = builder
-                .comment("Whether to maintain dialogue history and world summaries in SavedData")
-                .define("memoryEnabled", DEFAULT_MEMORY_ENABLED);
-
-        SUMMARY_EVERY = builder
-                .comment("Generate a new rolling summary every N recorded entries")
-                .defineInRange("summaryEvery", DEFAULT_SUMMARY_EVERY, MIN_SUMMARY_EVERY, MAX_SUMMARY_EVERY);
+        MAX_ARTIFACTS_PER_HOUR = builder
+                .comment("Maximum number of artifacts allowed per player in a rolling hour")
+                .defineInRange("maxArtifactsPerHour", DEFAULT_MAX_ARTIFACTS_PER_HOUR, MIN_MAX_ARTIFACTS_PER_HOUR, MAX_MAX_ARTIFACTS_PER_HOUR);
 
         SYSTEM_PROMPT_OVERRIDE = builder
                 .comment("Custom system prompt override (leave empty for built-in Null persona)")
@@ -148,19 +140,12 @@ public final class TbsAiConfig {
     private TbsAiConfig() {
     }
 
-    public static double clampTemperature(double value) {
-        if (Double.isNaN(value)) {
-            return DEFAULT_TEMPERATURE;
-        }
-        return Math.max(MIN_TEMPERATURE, Math.min(MAX_TEMPERATURE, value));
-    }
-
     public static int clampMaxTokens(int value) {
         return Math.max(MIN_MAX_TOKENS, Math.min(MAX_MAX_TOKENS, value));
     }
 
-    public static int clampEventChance(int value) {
-        return Math.max(MIN_EVENT_CHANCE, Math.min(MAX_EVENT_CHANCE, value));
+    public static int clampArtifactMaxTokens(int value) {
+        return Math.max(MIN_ARTIFACT_MAX_TOKENS, Math.min(MAX_ARTIFACT_MAX_TOKENS, value));
     }
 
     public static int clampEventCooldownMinutes(int value) {
@@ -171,12 +156,12 @@ public final class TbsAiConfig {
         return Math.max(MIN_MAX_EVENTS_PER_HOUR, Math.min(MAX_MAX_EVENTS_PER_HOUR, value));
     }
 
-    public static int clampCaveSoundChance(int value) {
-        return Math.max(MIN_CAVE_SOUND_CHANCE, Math.min(MAX_CAVE_SOUND_CHANCE, value));
+    public static int clampArtifactCooldownMinutes(int value) {
+        return Math.max(MIN_ARTIFACT_COOLDOWN_MINUTES, Math.min(MAX_ARTIFACT_COOLDOWN_MINUTES, value));
     }
 
-    public static int clampSummaryEvery(int value) {
-        return Math.max(MIN_SUMMARY_EVERY, Math.min(MAX_SUMMARY_EVERY, value));
+    public static int clampMaxArtifactsPerHour(int value) {
+        return Math.max(MIN_MAX_ARTIFACTS_PER_HOUR, Math.min(MAX_MAX_ARTIFACTS_PER_HOUR, value));
     }
 
     /**

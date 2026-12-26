@@ -37,6 +37,10 @@ class ArchitectureAndHygieneTests {
                 List.of("net.minecraft.", "net.thebrokenscript.", "net.neoforged.", "net.tbsai.config.")
         );
         assertNoForbiddenImports(
+                mainJava.resolve("net/tbsai/llm/NullArtifact.java"),
+                List.of("net.minecraft.", "net.thebrokenscript.", "net.neoforged.", "net.tbsai.config.")
+        );
+        assertNoForbiddenImports(
                 mainJava.resolve("net/tbsai/event/ChatTurnOrchestrator.java"),
                 List.of("net.minecraft.", "net.thebrokenscript.", "net.neoforged.")
         );
